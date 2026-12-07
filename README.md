@@ -53,7 +53,7 @@ Keys, notes, witnesses and proofs never leave the device through this package.
 
 | Version | npm dist-tag | Status |
 | --- | --- | --- |
-| `0.4.0-next.2` | `next` | Prerelease after the confidential-payments reset, with `@stealthbridge/sdk/private`. Published by the tag-triggered release workflow with npm provenance. |
+| `0.4.0-next.3` | `next` | Prerelease after the confidential-payments reset, with `@stealthbridge/sdk/private` (adds `bootnodeUrl`). Published by the tag-triggered release workflow with npm provenance. |
 | `0.3.0` | `latest` | Published before the reset (MIT). Contains the removed public-payment and corridor APIs; do not build new work on it. |
 
 | Capability | Status |
@@ -254,8 +254,9 @@ const receipts = await client.receipts();               // each row says private
 | Shielded keys | At connect the wallet signs upstream's key-derivation message (SEP-53). If the signature verifies against the account, keys are derived from it: the same account gives the same keys in every SEP-53 wallet. Otherwise (Albedo, Rabet, Ledger, Trezor, or a non-compliant signature) the device holds an Ed25519 key, sealed with a non-extractable WebCrypto key in IndexedDB, that owns the notes while the wallet signs and pays. |
 | Backup | `backupKeys(passphrase)` returns an encrypted file (PBKDF2-SHA256 600k, AES-256-GCM). It is required for device keys; losing it loses the notes. `restoreKeys(file, passphrase)` on a new device, `forgetKeys()` to wipe keys, notes and receipts from this device. |
 | Progress | `onProgress` receives `preparing`, `proving` (elapsed time, no fake percentage), `awaiting-signature`, `submitting`, `awaiting-confirmation`, `confirmed`. |
+| History | Stellar RPC keeps about 7 days of events. A device that has to rebuild older pool history (new device, or pools older than the window) needs a history service: pass `bootnodeUrl`, an upstream SPP bootnode that follows the same contracts. The RPC stays primary; upstream reads the bootnode only for ledgers the RPC no longer holds, and the bootnode sees the device's IP and timing, never keys or notes. Without one, such a device gets `HISTORY_UNAVAILABLE` at connect instead of a timeout mid-payment. |
 | Confirmation | A receipt exists only after the transaction is read back from Stellar RPC as `SUCCESS`. |
-| Errors | Every failure is a `PrivateError` with a stable `code`: `WALLET_REJECTED`, `UNSUPPORTED_WALLET`, `INSUFFICIENT_BALANCE`, `POOL_REFUSED`, `PROOF_FAILED`, `NETWORK`, `KEYS_MISSING`, `INVALID_INPUT`, `MAINNET_BLOCKED`. |
+| Errors | Every failure is a `PrivateError` with a stable `code`: `WALLET_REJECTED`, `UNSUPPORTED_WALLET`, `INSUFFICIENT_BALANCE`, `POOL_REFUSED`, `PROOF_FAILED`, `NETWORK`, `KEYS_MISSING`, `INVALID_INPUT`, `MAINNET_BLOCKED`, `HISTORY_UNAVAILABLE`. |
 | Proving | Upstream's prover Web Worker, multi-threaded only on a cross-origin isolated page (about 2x faster on 8 threads). Upstream allows each proof 30 seconds; a timeout before anything was signed is retried once, otherwise it is `PROOF_FAILED` and nothing is sent. |
 | Same keys everywhere | The same account derives the same shielded keys in the browser and in upstream's CLI, checked against fixed vectors (`tests/fixtures/spp-key-vectors.testnet.json`). |
 

@@ -118,7 +118,13 @@ export type PrivateErrorCode =
   | "NETWORK"
   | "KEYS_MISSING"
   | "INVALID_INPUT"
-  | "MAINNET_BLOCKED";
+  | "MAINNET_BLOCKED"
+  /**
+   * The RPC no longer holds the pool history this device needs to catch up
+   * (about 7 days), and no history service (`bootnodeUrl`) is configured or
+   * reachable. Nothing was sent.
+   */
+  | "HISTORY_UNAVAILABLE";
 
 export interface PrivateClient {
   readonly network: StellarNetwork;

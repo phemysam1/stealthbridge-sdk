@@ -2,6 +2,13 @@
 
 Notable user-visible SDK changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/) once release publication is authorized.
 
+## 0.4.0-next.3 (prerelease, npm `next`)
+
+### Added
+
+- `bootnodeUrl` in `createPrivateClient`: an upstream SPP bootnode for catching up past Stellar RPC's ~7-day event window. Upstream reads it only for ledgers the RPC no longer holds.
+- `HISTORY_UNAVAILABLE` (new `PrivateErrorCode`, existing codes unchanged): at connect, when upstream's probe says the device needs older history and no bootnode is configured; and when upstream reports `RPC_SYNC_GAP` during an operation. Before, such a device failed mid-payment with a `NETWORK` timeout.
+
 ## 0.4.0-next.2 (prerelease, npm `next`)
 
 ### Changed

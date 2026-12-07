@@ -51,6 +51,13 @@ export interface PrivateClientConfig {
    * page is cross-origin isolated (COOP/COEP), the serial worker otherwise.
    */
   proverThreads?: boolean | number;
+  /**
+   * History service (the upstream SPP bootnode) for catching up past the
+   * RPC's ~7-day event window. The RPC stays primary: upstream reads the
+   * bootnode only for ledgers the RPC no longer holds, then hands back. It
+   * sees this device's IP and timing, never keys or notes.
+   */
+  bootnodeUrl?: string;
   /** Test hook: load the upstream module from elsewhere. */
   loadUpstream?: () => Promise<UpstreamModule>;
 }
@@ -188,8 +195,20 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       if (created) throw e;
       storage = await open(true); // key kept but this device's database is gone: start an empty one
     }
+    const contractConfig = { ...config.deployment, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase };
+    // Without a bootnode, a device whose history starts before the RPC's
+    // window can never catch up; say so instead of timing out mid-payment.
+    if (!config.bootnodeUrl && m.bootnodeRequired) {
+      let gap = false;
+      try { gap = await m.bootnodeRequired(config.rpcUrl, storage, { contractConfig }); } catch { gap = false; }
+      if (gap) {
+        await storage.close();
+        throw new PrivateError("HISTORY_UNAVAILABLE", "This device needs pool history older than the network keeps, and no history service is configured.");
+      }
+    }
     const client = await m.Client.new({
-      rpcUrl: config.rpcUrl, storage, contractConfig: { ...config.deployment, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase },
+      rpcUrl: config.rpcUrl, storage, contractConfig,
+      ...(config.bootnodeUrl ? { bootnodeUrl: config.bootnodeUrl } : {}),
       circuitsBaseUrl: config.circuitsBaseUrl, circuitLock: config.circuitLock,
       ...(config.proverWorkerUrl ? { proverWorkerUrl: config.proverWorkerUrl } : {}),
       ...(config.proverThreads !== undefined ? { proverThreads: config.proverThreads } : {}),
@@ -390,6 +409,8 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     switch (err?.code) {
       case "INSUFFICIENT_BALANCE": case "NO_SPENDABLE_NOTES": case "NO_COMBINATION":
         return new PrivateError("INSUFFICIENT_BALANCE", err.message ?? "Not enough balance.", { cause: e });
+      case "RPC_SYNC_GAP":
+        return new PrivateError("HISTORY_UNAVAILABLE", "This device needs pool history older than the network keeps, and the history service didn't provide it. Nothing was sent.", { cause: e });
       case "DEPOSITS_PAUSED": case "DEPOSIT_BELOW_MINIMUM": case "DEPOSIT_ABOVE_MAXIMUM": case "NOT_BALANCED":
       case "WITHDRAWAL_TO_CONTRACT": case "TRUSTLINE_MISSING": case "RECIPIENT_TRUSTLINE_MISSING":
         return new PrivateError("POOL_REFUSED", err.message ?? String(err.code), { cause: e });

@@ -55,6 +55,8 @@ export interface UpstreamModule {
   default: (input?: unknown) => Promise<unknown>;
   Storage: { open(o: { keyProvider: (id: string, purpose: "create" | "open") => Uint8Array | Promise<Uint8Array>; createNew?: boolean; workerUrl?: string }): Promise<UpstreamStorage> };
   Client: { new: (o: Record<string, unknown>) => Promise<UpstreamClient> };
+  /** Whether the RPC's event window misses history this storage still needs (upstream probe). */
+  bootnodeRequired?: (rpcUrl: string, storage: UpstreamStorage, options: { contractConfig: unknown }) => Promise<boolean>;
   TX_PROGRESS_EVENT: string;
 }
 
