@@ -2,6 +2,14 @@
 
 Notable user-visible SDK changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/) once release publication is authorized.
 
+## 0.4.0-next.4 (prerelease, npm `next`)
+
+### Added
+
+- `hideSender` on `sendPrivately` and `withdraw`, with `relayUrl` in `createPrivateClient`: the operation runs as a leased StealthBridge relay channel account (upstream `signerAddress`), so the ledger shows the channel instead of the user. Notes stay the user's (`userAddress`). The relay signs only the pool transaction; idempotency keys are the transaction's SHA-256.
+- `Receipt.senderHidden` and a receipt row naming the relay account; `hideSenderAvailable()`.
+- `RELAY_UNAVAILABLE`, `RELAY_REFUSED`, `RELAY_RATE_LIMITED` (appended codes). A relay failure never falls back to sending from the user's address.
+
 ## 0.4.0-next.3 (prerelease, npm `next`)
 
 ### Added

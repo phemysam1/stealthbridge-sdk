@@ -91,6 +91,11 @@ export interface Receipt {
   /** Empty for `private-receive`: scanning finds the note, not the transaction that made it. */
   txHash: string;
   counterparty?: string; // shielded address or G…, known to this device only
+  /**
+   * Set for a private send or withdrawal submitted through the StealthBridge
+   * relay: the ledger shows the relay's channel account, not this user's.
+   */
+  senderHidden?: { submittedBy: string };
   rows: Array<{ label: string; value: string; visibility: Visibility }>;
 }
 
@@ -109,6 +114,16 @@ export interface OperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options for a private send or a withdrawal. */
+export interface SpendOptions extends OperationOptions {
+  /**
+   * Submit through the StealthBridge relay (`relayUrl`) so the ledger shows a
+   * shared relay account instead of yours. If the relay fails, the operation
+   * fails with a `RELAY_*` code; it never falls back to your own address.
+   */
+  hideSender?: boolean;
+}
+
 export type PrivateErrorCode =
   | "WALLET_REJECTED"
   | "UNSUPPORTED_WALLET"
@@ -124,7 +139,13 @@ export type PrivateErrorCode =
    * (about 7 days), and no history service (`bootnodeUrl`) is configured or
    * reachable. Nothing was sent.
    */
-  | "HISTORY_UNAVAILABLE";
+  | "HISTORY_UNAVAILABLE"
+  /** `hideSender`: the relay is not configured or did not answer. Nothing was sent from your address. */
+  | "RELAY_UNAVAILABLE"
+  /** `hideSender`: the relay refused this transaction. Nothing was sent from your address. */
+  | "RELAY_REFUSED"
+  /** `hideSender`: the relay's rate limit or daily budget is reached, or every channel is busy. */
+  | "RELAY_RATE_LIMITED";
 
 export interface PrivateClient {
   readonly network: StellarNetwork;
@@ -139,8 +160,10 @@ export interface PrivateClient {
 
   shield(asset: PrivateAsset, amount: DecimalAmount, opts?: OperationOptions): Promise<Receipt>;
   /** `to` is a shielded address, or a G… account listed in the registry. */
-  sendPrivately(to: string, asset: PrivateAsset, amount: DecimalAmount, opts?: OperationOptions): Promise<Receipt>;
-  withdraw(to: string, asset: PrivateAsset, amount: DecimalAmount, opts?: OperationOptions): Promise<Receipt>;
+  sendPrivately(to: string, asset: PrivateAsset, amount: DecimalAmount, opts?: SpendOptions): Promise<Receipt>;
+  withdraw(to: string, asset: PrivateAsset, amount: DecimalAmount, opts?: SpendOptions): Promise<Receipt>;
+  /** Whether `hideSender` can be offered (a relay is configured; it may still be unavailable). */
+  hideSenderAvailable(): boolean;
 
   sync(opts?: OperationOptions): Promise<{ syncedThroughLedger: number; newReceipts: number }>;
   balances(): Promise<Balances>;

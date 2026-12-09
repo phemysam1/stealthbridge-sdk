@@ -53,7 +53,7 @@ Keys, notes, witnesses and proofs never leave the device through this package.
 
 | Version | npm dist-tag | Status |
 | --- | --- | --- |
-| `0.4.0-next.3` | `next` | Prerelease after the confidential-payments reset, with `@stealthbridge/sdk/private` (adds `bootnodeUrl`). Published by the tag-triggered release workflow with npm provenance. |
+| `0.4.0-next.4` | `next` | Prerelease after the confidential-payments reset, with `@stealthbridge/sdk/private` (adds `hideSender`). Published by the tag-triggered release workflow with npm provenance. |
 | `0.3.0` | `latest` | Published before the reset (MIT). Contains the removed public-payment and corridor APIs; do not build new work on it. |
 
 | Capability | Status |
@@ -255,8 +255,9 @@ const receipts = await client.receipts();               // each row says private
 | Backup | `backupKeys(passphrase)` returns an encrypted file (PBKDF2-SHA256 600k, AES-256-GCM). It is required for device keys; losing it loses the notes. `restoreKeys(file, passphrase)` on a new device, `forgetKeys()` to wipe keys, notes and receipts from this device. |
 | Progress | `onProgress` receives `preparing`, `proving` (elapsed time, no fake percentage), `awaiting-signature`, `submitting`, `awaiting-confirmation`, `confirmed`. |
 | History | Stellar RPC keeps about 7 days of events. A device that has to rebuild older pool history (new device, or pools older than the window) needs a history service: pass `bootnodeUrl`, an upstream SPP bootnode that follows the same contracts. The RPC stays primary; upstream reads the bootnode only for ledgers the RPC no longer holds, and the bootnode sees the device's IP and timing, never keys or notes. Without one, such a device gets `HISTORY_UNAVAILABLE` at connect instead of a timeout mid-payment. |
+| Hidden sender | `sendPrivately(…, { hideSender: true })` and `withdraw(…, { hideSender: true })` submit through the StealthBridge relay (`relayUrl`): it leases one of a few shared channel accounts, upstream builds the pool transaction with that channel as source and pool `sender`, the relay signs only that `transact` (locked pool, no deposit, capped fee) and upstream submits. The ledger shows the channel, not you; the notes stay yours. The relay sees the transaction it signs and your session, never keys. If the relay fails the call fails with a `RELAY_*` code; it never falls back to your address. Deposits always come from your own account. |
 | Confirmation | A receipt exists only after the transaction is read back from Stellar RPC as `SUCCESS`. |
-| Errors | Every failure is a `PrivateError` with a stable `code`: `WALLET_REJECTED`, `UNSUPPORTED_WALLET`, `INSUFFICIENT_BALANCE`, `POOL_REFUSED`, `PROOF_FAILED`, `NETWORK`, `KEYS_MISSING`, `INVALID_INPUT`, `MAINNET_BLOCKED`, `HISTORY_UNAVAILABLE`. |
+| Errors | Every failure is a `PrivateError` with a stable `code`: `WALLET_REJECTED`, `UNSUPPORTED_WALLET`, `INSUFFICIENT_BALANCE`, `POOL_REFUSED`, `PROOF_FAILED`, `NETWORK`, `KEYS_MISSING`, `INVALID_INPUT`, `MAINNET_BLOCKED`, `HISTORY_UNAVAILABLE`, `RELAY_UNAVAILABLE`, `RELAY_REFUSED`, `RELAY_RATE_LIMITED`. |
 | Proving | Upstream's prover Web Worker, multi-threaded only on a cross-origin isolated page (about 2x faster on 8 threads). Upstream allows each proof 30 seconds; a timeout before anything was signed is retried once, otherwise it is `PROOF_FAILED` and nothing is sent. |
 | Same keys everywhere | The same account derives the same shielded keys in the browser and in upstream's CLI, checked against fixed vectors (`tests/fixtures/spp-key-vectors.testnet.json`). |
 

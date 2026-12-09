@@ -58,6 +58,13 @@ export interface PrivateClientConfig {
    * sees this device's IP and timing, never keys or notes.
    */
   bootnodeUrl?: string;
+  /**
+   * Base URL of the hidden-sender relay (the app's session-authenticated BFF
+   * route for the backend's /v1/relay/private), e.g. "/api/relay/private".
+   * Requests carry only the relay's channel, a lease token, an idempotency key
+   * and the pool transaction built for the channel: never keys or your address.
+   */
+  relayUrl?: string;
   /** Test hook: load the upstream module from elsewhere. */
   loadUpstream?: () => Promise<UpstreamModule>;
 }
@@ -295,8 +302,60 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   }
 
   /** Run one pool operation with honest progress, then read every tx back from the ledger. */
+  async function relayCall<T>(path: "lease" | "sign" | "release", body: unknown): Promise<T> {
+    if (!config.relayUrl) throw new PrivateError("RELAY_UNAVAILABLE", "Hiding your address isn't available here. Nothing was sent.");
+    let res: Response;
+    try {
+      res = await fetch(`${config.relayUrl.replace(/\/$/, "")}/${path}`, {
+        method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body),
+      });
+    } catch (cause) {
+      throw new PrivateError("RELAY_UNAVAILABLE", "The relay didn't answer. Nothing was sent.", { cause });
+    }
+    if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
+    const code = String(((await res.json().catch(() => ({}))) as { error?: string }).error ?? res.status);
+    if (res.status === 429) throw new PrivateError("RELAY_RATE_LIMITED", `The relay is busy or at its limit (${code}). Nothing was sent. Try again later.`);
+    if (res.status === 400 || res.status === 403 || res.status === 409) throw new PrivateError("RELAY_REFUSED", `The relay refused this transaction (${code}). Nothing was sent.`);
+    throw new PrivateError("RELAY_UNAVAILABLE", `The relay isn't available (${code}). Nothing was sent.`);
+  }
+
+  async function sha256Hex(text: string): Promise<string> {
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  /**
+   * Runs `spend` with the relay's leased channel as the transaction source and
+   * pool `sender`; the notes stay this user's (upstream `userAddress`). The
+   * relay signs only that pool transaction; upstream submits it.
+   */
+  async function withHiddenSender<T>(s: Session, spend: (account: UpstreamAccount) => Promise<T>, onChannel: (c: string) => void): Promise<T> {
+    const lease = await relayCall<{ channel: string; leaseToken: string }>("lease", {});
+    onChannel(lease.channel);
+    const refuse = async (): Promise<string> => { throw new PrivateError("RELAY_REFUSED", "The relay only signs pool transactions."); };
+    const signer: UpstreamSigner = {
+      getPublicKey: async () => lease.channel,
+      signMessage: refuse,
+      signAuthEntry: refuse,
+      async signTransaction(xdr) {
+        const r = await relayCall<{ signedTxXdr: string }>("sign", {
+          channel: lease.channel, leaseToken: lease.leaseToken, idempotencyKey: await sha256Hex(xdr), transaction: xdr,
+        });
+        return r.signedTxXdr;
+      },
+    };
+    let account: UpstreamAccount | null = null;
+    try {
+      account = await s.client.account({ networkPassphrase: config.networkPassphrase, userAddress: s.owner, signerAddress: lease.channel }, signer);
+      return await spend(account);
+    } finally {
+      account?.free();
+      void relayCall("release", { channel: lease.channel, leaseToken: lease.leaseToken }).catch(() => undefined);
+    }
+  }
+
   async function execute(kind: PaymentKind, asset: PrivateAsset, amount: DecimalAmount, counterparty: string | undefined,
-    run: (s: Session) => Promise<UpstreamExecuteResult | string>, opts: OperationOptions = {}): Promise<Receipt> {
+    run: (s: Session) => Promise<UpstreamExecuteResult | string>, opts: OperationOptions = {}, hidden?: { channel?: string }): Promise<Receipt> {
     const s = need();
     if (opts.signal?.aborted) throw new PrivateError("INVALID_INPUT", "Cancelled.");
     const emit = (e: ProgressEvent) => { try { opts.onProgress?.(e); } catch { /* listener errors are the app's */ } };
@@ -372,8 +431,9 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     emit({ stage: "confirmed", txHash, ledger: last.ledger });
     const receipt: Receipt = {
       id: txHash, kind, asset, amount, confirmedAt: last.at, ledger: last.ledger, txHash,
-      rows: visibilityRows(kind, asset, amount, s, counterparty, hashes),
+      rows: visibilityRows(kind, asset, amount, s, counterparty, hashes, hidden?.channel),
     };
+    if (hidden?.channel) receipt.senderHidden = { submittedBy: hidden.channel };
     if (counterparty) receipt.counterparty = counterparty;
     const stored = await loadReceipts(s.owner);
     stored.receipts.unshift(receipt);
@@ -382,7 +442,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     return receipt;
   }
 
-  function visibilityRows(kind: PaymentKind, asset: PrivateAsset, amount: DecimalAmount, s: Session, counterparty: string | undefined, hashes: string[]): Receipt["rows"] {
+  function visibilityRows(kind: PaymentKind, asset: PrivateAsset, amount: DecimalAmount, s: Session, counterparty: string | undefined, hashes: string[], relayChannel?: string): Receipt["rows"] {
     const rows: Receipt["rows"] = [];
     const tx = hashes.length > 1 ? `${hashes.length} transactions` : "Transaction";
     if (kind === "shield") {
@@ -394,7 +454,9 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     } else if (kind === "private-send") {
       rows.push({ label: "Amount", value: `${amount} ${asset}`, visibility: "private" });
       rows.push({ label: "Recipient", value: counterparty ?? "", visibility: "private" });
-      rows.push({ label: "Account that submitted it (pays the network fee)", value: s.wallet.address, visibility: "public" });
+      rows.push(relayChannel
+        ? { label: "Account that submitted it: the StealthBridge relay (shared, not yours)", value: relayChannel, visibility: "public" }
+        : { label: "Account that submitted it (pays the network fee)", value: s.wallet.address, visibility: "public" });
     } else {
       rows.push({ label: "Public key registration", value: s.owner, visibility: "public" });
     }
@@ -406,6 +468,11 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     if (isPrivateError(e)) return e;
     const err = e as { code?: string | number; message?: string };
     if (err?.code === -4) return walletError(e, "sign");
+    // A relay refusal thrown inside our signer comes back through upstream
+    // with its code copied: keep it, so the app can ask before anything else.
+    if (err?.code === "RELAY_UNAVAILABLE" || err?.code === "RELAY_REFUSED" || err?.code === "RELAY_RATE_LIMITED") {
+      return new PrivateError(err.code, err.message ?? "The relay failed. Nothing was sent.", { cause: e });
+    }
     switch (err?.code) {
       case "INSUFFICIENT_BALANCE": case "NO_SPENDABLE_NOTES": case "NO_COMBINATION":
         return new PrivateError("INSUFFICIENT_BALANCE", err.message ?? "Not enough balance.", { cause: e });
@@ -492,14 +559,18 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       const units = toBaseUnits(amount);
       const pool = poolFor(asset);
       const recipient = parseRecipient(to);
-      return execute("private-send", asset, amount, to.trim(), async (s) => {
-        const p = await s.account.pool({ poolContract: pool });
+      const hidden: { channel?: string } = {};
+      const spend = async (account: UpstreamAccount) => {
+        const p = await account.pool({ poolContract: pool });
         try {
           return recipient.kind === "account"
             ? await p.transfer(recipient.address, units)
             : await p.transferToKeys(recipient.notePublicKey, recipient.encryptionPublicKey, units);
         } finally { p.free(); }
-      }, opts);
+      };
+      return execute("private-send", asset, amount, to.trim(), (s) => opts?.hideSender
+        ? withHiddenSender(s, spend, (c) => { hidden.channel = c; })
+        : spend(s.account), opts, hidden);
     },
 
     async withdraw(to, asset, amount, opts) {
@@ -507,11 +578,17 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       const pool = poolFor(asset);
       const recipient = parseRecipient(to);
       if (recipient.kind !== "account") throw new PrivateError("INVALID_INPUT", "Withdrawals go to a Stellar account (G…).");
-      return execute("withdraw", asset, amount, recipient.address, async (s) => {
-        const p = await s.account.pool({ poolContract: pool });
+      const hidden: { channel?: string } = {};
+      const spend = async (account: UpstreamAccount) => {
+        const p = await account.pool({ poolContract: pool });
         try { return await p.withdraw(units, recipient.address); } finally { p.free(); }
-      }, opts);
+      };
+      return execute("withdraw", asset, amount, recipient.address, (s) => opts?.hideSender
+        ? withHiddenSender(s, spend, (c) => { hidden.channel = c; })
+        : spend(s.account), opts, hidden);
     },
+
+    hideSenderAvailable: () => Boolean(config.relayUrl),
 
     async sync(opts) {
       const s = need();
