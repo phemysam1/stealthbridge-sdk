@@ -63,6 +63,8 @@ const expectedPackageFiles = [
   "dist/private/isolation.js",
   "dist/private/keystore.d.ts",
   "dist/private/keystore.js",
+  "dist/private/rpc-pool.d.ts",
+  "dist/private/rpc-pool.js",
   "dist/private/sep53.d.ts",
   "dist/private/sep53.js",
   "dist/private/types.d.ts",

@@ -11,6 +11,7 @@ import { decryptBackup, encryptBackup, type BackupPayload } from "./backup.js";
 import { deviceIdentity, newDeviceSeed, type DeviceIdentity } from "./device-key.js";
 import { PrivateError, isPrivateError } from "./errors.js";
 import { IndexedDbKeyStore, openSecret, sealSecret, type KeyStore } from "./keystore.js";
+import { createRpcPool, rpcUrlList } from "./rpc-pool.js";
 import { decodeWalletSignature, keyDerivationMessage, toBase64, verifySep53 } from "./sep53.js";
 import type {
   Balances, DecimalAmount, OperationOptions, PaymentKind, PrivateAsset, PrivateClient, ProgressEvent,
@@ -32,7 +33,14 @@ export interface DeploymentConfig {
 export interface PrivateClientConfig {
   /** Only "testnet" is accepted; a local quickstart counts as Testnet development. */
   network: StellarNetwork;
+  /** Primary Stellar RPC. */
   rpcUrl: string;
+  /**
+   * Fallback RPC endpoints (other or managed providers), tried in order when
+   * the primary fails (network error, HTTP 5xx or 429). Each must serve the
+   * same network; one that reports another passphrase is never used.
+   */
+  rpcUrls?: string[];
   /** Horizon, for public balances. Without it `balances().public` is empty. */
   horizonUrl?: string;
   networkPassphrase: string;
@@ -130,16 +138,8 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     return id;
   };
 
-  async function rpc<T>(method: string, params: unknown): Promise<T> {
-    let res: Response;
-    try {
-      res = await fetch(config.rpcUrl, { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-    } catch (cause) { throw new PrivateError("NETWORK", "Stellar RPC is unreachable.", { cause }); }
-    const body = await res.json() as { result?: T; error?: { message: string } };
-    if (!res.ok || body.error || body.result === undefined) throw new PrivateError("NETWORK", `Stellar RPC ${method} failed: ${body.error?.message ?? res.status}`);
-    return body.result;
-  }
+  const rpcPool = createRpcPool(rpcUrlList(config.rpcUrl, config.rpcUrls), config.networkPassphrase);
+  const rpc = <T,>(method: string, params: unknown): Promise<T> => rpcPool.call<T>(method, params);
 
   /** Read the transaction back from the ledger; the only source of "confirmed". */
   async function confirmed(hash: string, signal?: AbortSignal): Promise<{ ledger: number; at: string }> {
@@ -202,19 +202,21 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       if (created) throw e;
       storage = await open(true); // key kept but this device's database is gone: start an empty one
     }
-    const contractConfig = { ...config.deployment, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase };
+    // Upstream takes one RPC URL: give it the first healthy one on our network.
+    const rpcUrl = rpcPool.urls.length > 1 ? await rpcPool.pickHealthy() : config.rpcUrl;
+    const contractConfig = { ...config.deployment, rpcUrl, networkPassphrase: config.networkPassphrase };
     // Without a bootnode, a device whose history starts before the RPC's
     // window can never catch up; say so instead of timing out mid-payment.
     if (!config.bootnodeUrl && m.bootnodeRequired) {
       let gap = false;
-      try { gap = await m.bootnodeRequired(config.rpcUrl, storage, { contractConfig }); } catch { gap = false; }
+      try { gap = await m.bootnodeRequired(rpcUrl, storage, { contractConfig }); } catch { gap = false; }
       if (gap) {
         await storage.close();
         throw new PrivateError("HISTORY_UNAVAILABLE", "This device needs pool history older than the network keeps, and no history service is configured.");
       }
     }
     const client = await m.Client.new({
-      rpcUrl: config.rpcUrl, storage, contractConfig,
+      rpcUrl, storage, contractConfig,
       ...(config.bootnodeUrl ? { bootnodeUrl: config.bootnodeUrl } : {}),
       circuitsBaseUrl: config.circuitsBaseUrl, circuitLock: config.circuitLock,
       ...(config.proverWorkerUrl ? { proverWorkerUrl: config.proverWorkerUrl } : {}),

@@ -2,6 +2,12 @@
 
 Notable user-visible SDK changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/) once release publication is authorized.
 
+## 0.4.0-next.6 (prerelease, npm `next`)
+
+### Added
+
+- `rpcUrls` in `createPrivateClient`: fallback Stellar RPC endpoints behind `rpcUrl`. The SDK's reads fail over per request on network errors, HTTP 5xx and 429 and stick to the endpoint that answered; at connect the upstream client gets the first healthy endpoint. With fallbacks set, an endpoint whose `getNetwork` passphrase differs from `networkPassphrase` is never used. One URL behaves as before.
+
 ## 0.4.0-next.5 (prerelease, npm `next`)
 
 ### Added
