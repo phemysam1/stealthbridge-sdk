@@ -145,7 +145,17 @@ export type PrivateErrorCode =
   /** `hideSender`: the relay refused this transaction. Nothing was sent from your address. */
   | "RELAY_REFUSED"
   /** `hideSender`: the relay's rate limit or daily budget is reached, or every channel is busy. */
-  | "RELAY_RATE_LIMITED";
+  | "RELAY_RATE_LIMITED"
+  /**
+   * The pool history this device synced (from the RPC or the history
+   * service) doesn't match what the pool and key registry published on
+   * chain: events were altered, added, reordered or withheld. Upstream's
+   * client checks every synced contract against its on-chain `event_chain()`
+   * after each catch-up (NethermindEth/stellar-private-payments #777, #797,
+   * included in the pinned 95f1e45) and refuses reads and spends. Balances
+   * are not shown and nothing is sent. Treat the history source as untrusted.
+   */
+  | "HISTORY_MISMATCH";
 
 export interface PrivateClient {
   readonly network: StellarNetwork;

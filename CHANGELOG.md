@@ -2,6 +2,12 @@
 
 Notable user-visible SDK changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/) once release publication is authorized.
 
+## 0.4.0-next.5 (prerelease, npm `next`)
+
+### Added
+
+- `HISTORY_MISMATCH` (appended `PrivateErrorCode`, existing codes unchanged). Upstream's client (stellar-private-payments #797, in the pinned 95f1e45) compares the history it synced from the RPC or a bootnode with each pool's and the key registry's on-chain `event_chain()`, and fails reads and spends when events were altered, added, reordered or withheld. Those failures carry no code upstream, so they used to surface as `NETWORK`. `sync()`, `balances()` and note scans now refuse with `HISTORY_MISMATCH` and show no unverified amount.
+
 ## 0.4.0-next.4 (prerelease, npm `next`)
 
 ### Added

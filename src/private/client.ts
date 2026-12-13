@@ -16,7 +16,7 @@ import type {
   Balances, DecimalAmount, OperationOptions, PaymentKind, PrivateAsset, PrivateClient, ProgressEvent,
   Receipt, ShieldedAddress, ShieldedKeySource, StellarNetwork, StellarSigner, WalletCapabilities, WalletId, WalletOption,
 } from "./types.js";
-import { loadUpstream, type UpstreamAccount, type UpstreamClient, type UpstreamExecuteResult, type UpstreamModule, type UpstreamSigner, type UpstreamStorage } from "./upstream.js";
+import { loadUpstream, type UpstreamAccount, type UpstreamClient, type UpstreamExecuteResult, type UpstreamModule, type UpstreamNote, type UpstreamSigner, type UpstreamStorage } from "./upstream.js";
 import { WALLETS, WalletKitAdapter, walletError, type WalletKitOptions } from "./wallets.js";
 
 const PUBLIC_PASSPHRASE = "Public Global Stellar Network ; September 2015";
@@ -464,6 +464,9 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     return rows;
   }
 
+  /** Display texts of upstream's EventHistoryMismatch and EventHistoryIncomplete. */
+  const HISTORY_MISMATCH = /events synced for contract \S+ differ from the \d+ it published|only \d+ of the \d+ events contract \S+ published are synced/;
+
   function mapUpstreamError(e: unknown, at: { proving?: boolean; leftDevice?: boolean } = {}): PrivateError {
     if (isPrivateError(e)) return e;
     const err = e as { code?: string | number; message?: string };
@@ -472,6 +475,11 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     // with its code copied: keep it, so the app can ask before anything else.
     if (err?.code === "RELAY_UNAVAILABLE" || err?.code === "RELAY_REFUSED" || err?.code === "RELAY_RATE_LIMITED") {
       return new PrivateError(err.code, err.message ?? "The relay failed. Nothing was sent.", { cause: e });
+    }
+    // Upstream's event-chain check (sdk/native/src/error.rs at 95f1e45) has
+    // no code, only its message: EventHistoryMismatch / EventHistoryIncomplete.
+    if (HISTORY_MISMATCH.test(String(err?.message ?? e))) {
+      return new PrivateError("HISTORY_MISMATCH", "The payment history this device received doesn't match what the shielded pool published on Stellar, so balances and payments are paused. Nothing was sent.", { cause: e });
     }
     switch (err?.code) {
       case "INSUFFICIENT_BALANCE": case "NO_SPENDABLE_NOTES": case "NO_COMBINATION":
@@ -602,7 +610,9 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       for (const [asset, id] of Object.entries(config.pools) as Array<[PrivateAsset, string]>) {
         const p = await s.account.pool({ poolContract: id });
         try {
-          for (const n of await p.notes()) {
+          let notes: UpstreamNote[];
+          try { notes = await p.notes(); } catch (e) { throw mapUpstreamError(e); }
+          for (const n of notes) {
             if (seen.has(n.id)) continue;
             seen.add(n.id);
             if (own.has(n.createdAtLedger) || n.amount === 0n) continue; // change or our own deposit
@@ -629,7 +639,11 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       const priv: Balances["private"] = [];
       for (const [asset, id] of Object.entries(config.pools) as Array<[PrivateAsset, string]>) {
         const p = await s.account.pool({ poolContract: id });
-        try { priv.push({ asset, amount: fromBaseUnits(await p.balance()) }); } finally { p.free(); }
+        try {
+          let units: bigint;
+          try { units = await p.balance(); } catch (e) { throw mapUpstreamError(e); }
+          priv.push({ asset, amount: fromBaseUnits(units) });
+        } finally { p.free(); }
       }
       const tip = await rpc<{ sequence: number }>("getLatestLedger", {}).catch(() => null);
       return { public: config.horizonUrl ? await publicBalances(config.horizonUrl, s.wallet.address) : [], private: priv, syncedThroughLedger: tip?.sequence ?? null };
