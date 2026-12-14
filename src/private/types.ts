@@ -69,9 +69,20 @@ export interface ShieldedAddress {
 
 export interface Balances {
   public: Array<{ asset: PrivateAsset; amount: DecimalAmount }>;
-  /** From notes this device has synced; `syncedThroughLedger` says how fresh. */
+  /** From notes this device has synced in the current deployment's pools; `syncedThroughLedger` says how fresh. */
   private: Array<{ asset: PrivateAsset; amount: DecimalAmount }>;
   syncedThroughLedger: number | null;
+  /**
+   * Only when the client is configured with `previousDeployment`: what this
+   * device holds in the previous deployment's pools, which the user can move
+   * with `moveToCurrentPool`. `unavailable` says why it could not be read
+   * (e.g. `HISTORY_UNAVAILABLE`, `HISTORY_MISMATCH`, `WALLET_REJECTED`); then
+   * `private` is empty, never a guess. The current balance is unaffected.
+   */
+  previous?: {
+    private: Array<{ asset: PrivateAsset; amount: DecimalAmount }>;
+    unavailable?: { code: PrivateErrorCode; message: string };
+  };
 }
 
 export type PaymentKind = "shield" | "private-send" | "private-receive" | "withdraw" | "register";
@@ -124,6 +135,34 @@ export interface SpendOptions extends OperationOptions {
   hideSender?: boolean;
 }
 
+/** Progress of `moveToCurrentPool`: each stage is tagged with the step it belongs to. */
+export type MoveProgressEvent = ProgressEvent & { step: "withdraw" | "deposit" };
+
+export interface MoveOptions {
+  onProgress?: (event: MoveProgressEvent) => void;
+  signal?: AbortSignal;
+  /**
+   * Submit the withdrawal from the previous pool through the relay (as
+   * `withdraw`'s `hideSender`). The deposit into the current pool always
+   * comes from your own account, so the two still link up on the ledger.
+   */
+  hideSender?: boolean;
+}
+
+/**
+ * Result of `moveToCurrentPool`: two public transactions. The same amount
+ * leaves the previous pool to the user's account and goes from that account
+ * into the current pool, so anyone can link the two.
+ */
+export interface MoveReceipt {
+  asset: PrivateAsset;
+  /** Amount withdrawn from the previous pool and deposited into the current one (before the current pool's fee). */
+  amount: DecimalAmount;
+  withdrawal: Receipt;
+  deposit: Receipt;
+  rows: Receipt["rows"];
+}
+
 export type PrivateErrorCode =
   | "WALLET_REJECTED"
   | "UNSUPPORTED_WALLET"
@@ -155,7 +194,15 @@ export type PrivateErrorCode =
    * included in the pinned 95f1e45) and refuses reads and spends. Balances
    * are not shown and nothing is sent. Treat the history source as untrusted.
    */
-  | "HISTORY_MISMATCH";
+  | "HISTORY_MISMATCH"
+  /** `moveToCurrentPool` without a `previousDeployment`, or no previous pool for that asset. Nothing was moved. */
+  | "NO_PREVIOUS_DEPLOYMENT"
+  /**
+   * `moveToCurrentPool`: the withdrawal from the previous pool confirmed but
+   * the deposit into the current pool did not. The funds are in the user's
+   * public balance (see `MoveIncompleteError`); nothing was lost.
+   */
+  | "MOVE_INCOMPLETE";
 
 export interface PrivateClient {
   readonly network: StellarNetwork;
@@ -177,6 +224,14 @@ export interface PrivateClient {
 
   sync(opts?: OperationOptions): Promise<{ syncedThroughLedger: number; newReceipts: number }>;
   balances(): Promise<Balances>;
+  /**
+   * After a pool redeploy (`previousDeployment`): withdraw everything this
+   * device holds in the previous `asset` pool to the user's own account, wait
+   * for Stellar to confirm it, then deposit that amount into the current pool.
+   * Both steps are public. If the deposit fails the funds stay in the public
+   * balance and this throws `MOVE_INCOMPLETE`; it never reports success early.
+   */
+  moveToCurrentPool(asset: PrivateAsset, opts?: MoveOptions): Promise<MoveReceipt>;
   receipts(): Promise<Receipt[]>;
 
   /** Encrypted backup file (passphrase-protected). */

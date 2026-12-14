@@ -1,6 +1,6 @@
 {
   "name": "@stealthbridge/sdk",
-  "version": "0.4.0-next.6",
+  "version": "0.4.0-next.7",
   "description": "Private USDC and EURC payments on Stellar: browser-side shielded-pool payments (Stellar Private Payments), any-wallet signing through Stellar Wallets Kit, and typed StealthBridge API clients. Testnet.",
   "keywords": [
     "stellar",

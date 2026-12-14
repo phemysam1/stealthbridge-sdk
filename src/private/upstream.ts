@@ -23,6 +23,10 @@ export interface UpstreamPool {
   transferToKeys(noteKeyHex: string, encryptionKeyHex: string, amount: bigint): Promise<UpstreamExecuteResult>;
   withdraw(amount: bigint, recipient?: string | null): Promise<UpstreamExecuteResult>;
   notes(): Promise<UpstreamNote[]>;
+  /** Most one spend can send after the pool fee on every step (0.5.0). */
+  maxSpend?(): Promise<bigint>;
+  /** Refuses a deposit the pool would refuse, without building it (0.5.0). */
+  checkDeposit?(amount: bigint): Promise<void>;
   tokenDecimals(): Promise<number>;
   free(): void;
 }
@@ -53,7 +57,7 @@ export interface UpstreamStorage { close(): Promise<void> }
 
 export interface UpstreamModule {
   default: (input?: unknown) => Promise<unknown>;
-  Storage: { open(o: { keyProvider: (id: string, purpose: "create" | "open") => Uint8Array | Promise<Uint8Array>; createNew?: boolean; workerUrl?: string }): Promise<UpstreamStorage> };
+  Storage: { open(o: { keyProvider: (id: string, purpose: "create" | "open") => Uint8Array | Promise<Uint8Array>; createNew?: boolean; workerUrl?: string; directory?: string }): Promise<UpstreamStorage> };
   Client: { new: (o: Record<string, unknown>) => Promise<UpstreamClient> };
   /** Whether the RPC's event window misses history this storage still needs (upstream probe). */
   bootnodeRequired?: (rpcUrl: string, storage: UpstreamStorage, options: { contractConfig: unknown }) => Promise<boolean>;

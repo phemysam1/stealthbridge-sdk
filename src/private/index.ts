@@ -1,7 +1,7 @@
 export type * from "./types.js";
-export { PrivateError, isPrivateError } from "./errors.js";
+export { PrivateError, MoveIncompleteError, isPrivateError } from "./errors.js";
 export { createPrivateClient } from "./client.js";
-export type { PrivateClientConfig, DeploymentConfig } from "./client.js";
+export type { PrivateClientConfig, DeploymentConfig, PreviousDeploymentConfig } from "./client.js";
 export { WALLETS } from "./wallets.js";
 export type { WalletKitOptions } from "./wallets.js";
 export { keyDerivationMessage, verifySep53 } from "./sep53.js";

@@ -9,12 +9,12 @@ import { fromBaseUnits, toBaseUnits } from "./amounts.js";
 import { formatShieldedAddress, parseRecipient } from "./address.js";
 import { decryptBackup, encryptBackup, type BackupPayload } from "./backup.js";
 import { deviceIdentity, newDeviceSeed, type DeviceIdentity } from "./device-key.js";
-import { PrivateError, isPrivateError } from "./errors.js";
+import { MoveIncompleteError, PrivateError, isPrivateError } from "./errors.js";
 import { IndexedDbKeyStore, openSecret, sealSecret, type KeyStore } from "./keystore.js";
 import { createRpcPool, rpcUrlList } from "./rpc-pool.js";
 import { decodeWalletSignature, keyDerivationMessage, toBase64, verifySep53 } from "./sep53.js";
 import type {
-  Balances, DecimalAmount, OperationOptions, PaymentKind, PrivateAsset, PrivateClient, ProgressEvent,
+  Balances, DecimalAmount, MoveOptions, MoveReceipt, OperationOptions, PaymentKind, PrivateAsset, PrivateClient, ProgressEvent,
   Receipt, ShieldedAddress, ShieldedKeySource, StellarNetwork, StellarSigner, WalletCapabilities, WalletId, WalletOption,
 } from "./types.js";
 import { loadUpstream, type UpstreamAccount, type UpstreamClient, type UpstreamExecuteResult, type UpstreamModule, type UpstreamNote, type UpstreamSigner, type UpstreamStorage } from "./upstream.js";
@@ -73,11 +73,77 @@ export interface PrivateClientConfig {
    * and the pool transaction built for the channel: never keys or your address.
    */
   relayUrl?: string;
+  /**
+   * Label of this deployment's upstream storage (synced pool history and
+   * notes): letters, digits, ".", "_" or "-". The SDK maps it to the OPFS
+   * directory format upstream accepts (`.opfs-sahpool-encrypted-<36 hex/->`,
+   * here derived from the label's SHA-256), passed as `Storage.open({ directory })`.
+   * Default: upstream's default directory. After a pool redeploy, give the new
+   * deployment a label and leave `previousDeployment.storageDirectory` unset,
+   * so the previous deployment keeps the history this device already synced.
+   */
+  storageDirectory?: string;
+  /**
+   * The deployment users may still hold notes in after upstream redeploys the
+   * pools (e.g. for a new trusted-setup ceremony). With it, `balances()`
+   * reports `previous` and `moveToCurrentPool` moves funds across. It runs
+   * its own upstream client with its own storage directory.
+   */
+  previousDeployment?: PreviousDeploymentConfig;
   /** Test hook: load the upstream module from elsewhere. */
   loadUpstream?: () => Promise<UpstreamModule>;
 }
 
+/**
+ * A retired deployment, in the same shapes as `deployment` and `pools`. Every
+ * field it omits is the current deployment's. Its circuits and upstream client
+ * must be the ones its verifier was built for: after a new trusted-setup
+ * ceremony that means the previous release's circuits (`circuitsBaseUrl`,
+ * `circuitLock`) and, if the client changed, its module (`loadUpstream`).
+ */
+export interface PreviousDeploymentConfig {
+  deployment: DeploymentConfig;
+  /** Pool contract per asset in the previous deployment; each must be in `deployment.pools`. */
+  pools: Partial<Record<PrivateAsset, string>>;
+  /** Default: upstream's default directory (where this device synced the deployment while it was current). */
+  storageDirectory?: string;
+  /** History service that still serves the previous deployment's contracts. Default: `bootnodeUrl`. */
+  bootnodeUrl?: string;
+  circuitsBaseUrl?: string;
+  circuitLock?: Record<string, unknown>;
+  proverWorkerUrl?: string;
+  storageWorkerUrl?: string;
+  loadUpstream?: () => Promise<UpstreamModule>;
+}
+
+/** One deployment's upstream client settings. */
+interface Target {
+  label: "current" | "previous";
+  deployment: DeploymentConfig;
+  bootnodeUrl?: string | undefined;
+  circuitsBaseUrl: string;
+  circuitLock: Record<string, unknown>;
+  proverWorkerUrl?: string | undefined;
+  storageWorkerUrl?: string | undefined;
+  storageDirectory?: string | undefined;
+}
+
+const DIRECTORY = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * Upstream accepts only its default encrypted directory or
+ * `.opfs-sahpool-encrypted-` followed by 36 hex digits and hyphens
+ * (sdk/web/src/workers/storage.rs `init` at 95f1e45), so a label becomes a
+ * UUID-shaped digest: the same label always opens the same directory.
+ */
+async function upstreamDirectory(label: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`stealthbridge-storage:${label}`)));
+  const h = [...d.subarray(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `.opfs-sahpool-encrypted-${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
 interface Session {
+  m: UpstreamModule;
   wallet: StellarSigner;
   walletId: WalletId;
   caps: WalletCapabilities;
@@ -122,12 +188,46 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       throw new PrivateError("INVALID_INPUT", `The ${asset} pool ${id} is not an enabled pool of this deployment.`);
     }
   }
+  const prevConfig = config.previousDeployment;
+  if (prevConfig) {
+    if (prevConfig.deployment.network !== "testnet") throw new PrivateError("MAINNET_BLOCKED", "Private payments run on Stellar Testnet only.");
+    const current = new Set(Object.values(config.pools));
+    for (const [asset, id] of Object.entries(prevConfig.pools)) {
+      if (!prevConfig.deployment.pools.some((p) => p.poolContractId === id)) {
+        throw new PrivateError("INVALID_INPUT", `The previous ${asset} pool ${id} is not a pool of the previous deployment.`);
+      }
+      if (current.has(id)) throw new PrivateError("INVALID_INPUT", `The ${asset} pool ${id} is both current and previous.`);
+    }
+    if ((prevConfig.storageDirectory ?? "") === (config.storageDirectory ?? "")) {
+      throw new PrivateError("INVALID_INPUT", "The current and previous deployments need different storage directories (set `storageDirectory` for the new one).");
+    }
+  }
+  for (const dir of [config.storageDirectory, prevConfig?.storageDirectory]) {
+    if (dir !== undefined && !DIRECTORY.test(dir)) throw new PrivateError("INVALID_INPUT", `"${dir}" is not a valid storage directory name.`);
+  }
+  const currentTarget: Target = {
+    label: "current", deployment: config.deployment, bootnodeUrl: config.bootnodeUrl,
+    circuitsBaseUrl: config.circuitsBaseUrl, circuitLock: config.circuitLock,
+    proverWorkerUrl: config.proverWorkerUrl, storageWorkerUrl: config.storageWorkerUrl, storageDirectory: config.storageDirectory,
+  };
+  const previousTarget: Target | null = prevConfig ? {
+    label: "previous", deployment: prevConfig.deployment, bootnodeUrl: prevConfig.bootnodeUrl ?? config.bootnodeUrl,
+    circuitsBaseUrl: prevConfig.circuitsBaseUrl ?? config.circuitsBaseUrl, circuitLock: prevConfig.circuitLock ?? config.circuitLock,
+    proverWorkerUrl: prevConfig.proverWorkerUrl ?? config.proverWorkerUrl, storageWorkerUrl: prevConfig.storageWorkerUrl ?? config.storageWorkerUrl,
+    storageDirectory: prevConfig.storageDirectory,
+  } : null;
   const store = config.keyStore ?? new IndexedDbKeyStore();
   const wallets = new WalletKitAdapter({ networkPassphrase: config.networkPassphrase, ...config.wallets });
   let upstream: Promise<UpstreamModule> | null = null;
+  let upstreamPrevious: Promise<UpstreamModule> | null = null;
   let session: Session | null = null;
+  /** The previous deployment's session, or why it couldn't be opened. */
+  let previous: { session: Session | null; error: PrivateError | null } = { session: null, error: null };
 
   const mod = () => (upstream ??= (config.loadUpstream ?? loadUpstream)().then(async (m) => { await m.default(); return m; }));
+  const modPrevious = () => prevConfig?.loadUpstream
+    ? (upstreamPrevious ??= prevConfig.loadUpstream().then(async (m) => { await m.default(); return m; }))
+    : mod();
   const need = (): Session => {
     if (!session) throw new PrivateError("KEYS_MISSING", "Connect a wallet first.");
     return session;
@@ -192,10 +292,12 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     return { key, created: true };
   }
 
-  async function openUpstream(m: UpstreamModule): Promise<{ storage: UpstreamStorage; client: UpstreamClient }> {
+  async function openUpstream(m: UpstreamModule, t: Target): Promise<{ storage: UpstreamStorage; client: UpstreamClient }> {
     const { key, created } = await databaseKey();
+    const directory = t.storageDirectory ? await upstreamDirectory(t.storageDirectory) : undefined;
     const open = (createNew: boolean) => m.Storage.open({
-      keyProvider: () => key.slice(), createNew, ...(config.storageWorkerUrl ? { workerUrl: config.storageWorkerUrl } : {}),
+      keyProvider: () => key.slice(), createNew, ...(t.storageWorkerUrl ? { workerUrl: t.storageWorkerUrl } : {}),
+      ...(directory ? { directory } : {}),
     });
     let storage: UpstreamStorage;
     try { storage = await open(created); } catch (e) {
@@ -204,22 +306,24 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     }
     // Upstream takes one RPC URL: give it the first healthy one on our network.
     const rpcUrl = rpcPool.urls.length > 1 ? await rpcPool.pickHealthy() : config.rpcUrl;
-    const contractConfig = { ...config.deployment, rpcUrl, networkPassphrase: config.networkPassphrase };
+    const contractConfig = { ...t.deployment, rpcUrl, networkPassphrase: config.networkPassphrase };
     // Without a bootnode, a device whose history starts before the RPC's
     // window can never catch up; say so instead of timing out mid-payment.
-    if (!config.bootnodeUrl && m.bootnodeRequired) {
+    if (!t.bootnodeUrl && m.bootnodeRequired) {
       let gap = false;
       try { gap = await m.bootnodeRequired(rpcUrl, storage, { contractConfig }); } catch { gap = false; }
       if (gap) {
         await storage.close();
-        throw new PrivateError("HISTORY_UNAVAILABLE", "This device needs pool history older than the network keeps, and no history service is configured.");
+        throw new PrivateError("HISTORY_UNAVAILABLE", t.label === "previous"
+          ? "This device needs history of the previous pool older than the network keeps, and no history service is configured for it."
+          : "This device needs pool history older than the network keeps, and no history service is configured.");
       }
     }
     const client = await m.Client.new({
       rpcUrl, storage, contractConfig,
-      ...(config.bootnodeUrl ? { bootnodeUrl: config.bootnodeUrl } : {}),
-      circuitsBaseUrl: config.circuitsBaseUrl, circuitLock: config.circuitLock,
-      ...(config.proverWorkerUrl ? { proverWorkerUrl: config.proverWorkerUrl } : {}),
+      ...(t.bootnodeUrl ? { bootnodeUrl: t.bootnodeUrl } : {}),
+      circuitsBaseUrl: t.circuitsBaseUrl, circuitLock: t.circuitLock,
+      ...(t.proverWorkerUrl ? { proverWorkerUrl: t.proverWorkerUrl } : {}),
       ...(config.proverThreads !== undefined ? { proverThreads: config.proverThreads } : {}),
     });
     // Decompress proving keys before the first proof. Upstream allows a proof
@@ -265,7 +369,37 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       seed.fill(0);
     }
     const owner = device?.address ?? signer.address;
-    const { storage, client } = await openUpstream(m);
+    // The same kdf domain means the same key-derivation message: the previous
+    // deployment reuses the one verified signature instead of asking again.
+    const sameKdf = previousTarget !== null && previousTarget.deployment.kdf_domain.trim() === config.deployment.kdf_domain.trim();
+    const previousCached = sameKdf && cached ? { ...cached } : undefined;
+    const { storage, client, account } = await openDeployment(m, currentTarget, signer, device, owner, cached);
+    const spec = WALLETS[walletId];
+    const caps: WalletCapabilities = {
+      walletId, walletName: opts.name ?? spec?.name ?? walletId, address: signer.address,
+      signMessage: source === "wallet-message", signAuthEntry: true, keySource: source,
+      hardware: opts.hardware ?? spec?.kind === "hardware",
+    };
+    session = { m, wallet: signer, walletId, caps, owner, device, storage, client, account };
+    void client.backgroundSync().catch(() => undefined);
+    if (previousTarget) {
+      // Never fails the connection: the current balance works without it.
+      // With another kdf domain a SEP-53 wallet signs a second message here.
+      try {
+        const pm = await modPrevious();
+        const p = await openDeployment(pm, previousTarget, signer, device, owner, previousCached);
+        previous = { session: { m: pm, wallet: signer, walletId, caps, owner, device, ...p }, error: null };
+      } catch (e) {
+        previous = { session: null, error: mapUpstreamError(e) };
+      }
+    }
+    return caps;
+  }
+
+  /** Open one deployment's upstream client and derive this user's shielded keys in it. */
+  async function openDeployment(m: UpstreamModule, t: Target, signer: StellarSigner, device: DeviceIdentity | null, owner: string,
+    cached: { message: string; signature: string } | undefined): Promise<{ storage: UpstreamStorage; client: UpstreamClient; account: UpstreamAccount }> {
+    const { storage, client } = await openUpstream(m, t);
     const opts0 = { networkPassphrase: config.networkPassphrase, userAddress: owner };
     let account: UpstreamAccount;
     try {
@@ -282,25 +416,23 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       client.dispose(); await storage.close();
       throw isPrivateError(e) ? e : walletError(e, "derive private keys");
     }
-    const spec = WALLETS[walletId];
-    const caps: WalletCapabilities = {
-      walletId, walletName: opts.name ?? spec?.name ?? walletId, address: signer.address,
-      signMessage: source === "wallet-message", signAuthEntry: true, keySource: source,
-      hardware: opts.hardware ?? spec?.kind === "hardware",
-    };
-    session = { wallet: signer, walletId, caps, owner, device, storage, client, account };
-    void client.backgroundSync().catch(() => undefined);
-    return caps;
+    return { storage, client, account };
   }
 
-  async function disconnect(): Promise<void> {
-    const s = session;
-    session = null;
-    if (!s) return;
+  async function closeSession(s: Session): Promise<void> {
     s.client.stopBackgroundSync();
     s.account.free();
     s.client.dispose();
     await s.storage.close();
+  }
+
+  async function disconnect(): Promise<void> {
+    const s = session;
+    const p = previous.session;
+    session = null;
+    previous = { session: null, error: null };
+    if (p) await closeSession(p);
+    if (s) await closeSession(s);
   }
 
   /** Run one pool operation with honest progress, then read every tx back from the ledger. */
@@ -357,8 +489,9 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   }
 
   async function execute(kind: PaymentKind, asset: PrivateAsset, amount: DecimalAmount, counterparty: string | undefined,
-    run: (s: Session) => Promise<UpstreamExecuteResult | string>, opts: OperationOptions = {}, hidden?: { channel?: string }): Promise<Receipt> {
-    const s = need();
+    run: (s: Session) => Promise<UpstreamExecuteResult | string>, opts: OperationOptions = {}, hidden?: { channel?: string },
+    on: Session = need()): Promise<Receipt> {
+    const s = on;
     if (opts.signal?.aborted) throw new PrivateError("INVALID_INPUT", "Cancelled.");
     const emit = (e: ProgressEvent) => { try { opts.onProgress?.(e); } catch { /* listener errors are the app's */ } };
     emit({ stage: "preparing" });
@@ -368,7 +501,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     let sawProve = false;
     let sawSign = false;
     const stopProving = () => { if (proving) { clearInterval(proving.timer); proving = null; } };
-    const m = await mod();
+    const m = s.m;
     const onUpstream = (ev: Event) => {
       const stage = (ev as CustomEvent<{ stage?: string }>).detail?.stage;
       if (stage === "sign" || stage === "submit") sawSign = true;
@@ -509,6 +642,39 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     return new PrivateError("NETWORK", text, { cause: e });
   }
 
+  async function poolBalances(s: Session, pools: Partial<Record<PrivateAsset, string>>): Promise<Balances["private"]> {
+    const out: Balances["private"] = [];
+    for (const [asset, id] of Object.entries(pools) as Array<[PrivateAsset, string]>) {
+      const p = await s.account.pool({ poolContract: id });
+      try {
+        let units: bigint;
+        try { units = await p.balance(); } catch (e) { throw mapUpstreamError(e); }
+        out.push({ asset, amount: fromBaseUnits(units) });
+      } finally { p.free(); }
+    }
+    return out;
+  }
+
+  /** Catch the previous deployment up; a failure is kept for `balances().previous`, never thrown. */
+  async function syncPrevious(): Promise<void> {
+    const p = previous.session;
+    if (!p) return;
+    try { await p.client.sync(); previous.error = null; } catch (e) { previous.error = mapUpstreamError(e); }
+  }
+
+  /** What the move showed on the public ledger, in plain words. */
+  function moveRows(asset: PrivateAsset, amount: DecimalAmount, account: string, w: Receipt, d: Receipt): Receipt["rows"] {
+    return [
+      { label: "Amount moved out of the previous pool to your Stellar account", value: `${amount} ${asset}`, visibility: "public" },
+      { label: w.senderHidden ? "Your Stellar account (received it; the relay submitted the withdrawal)" : "Your Stellar account (received it and paid the network fees)", value: account, visibility: "public" },
+      { label: "Amount added from your Stellar account to the updated pool (its fee comes out of this)", value: `${amount} ${asset}`, visibility: "public" },
+      { label: "Withdrawal from the previous pool", value: w.txHash, visibility: "public" },
+      { label: "Deposit into the updated pool", value: d.txHash, visibility: "public" },
+      { label: "Link between your old and new private balances", value: "Visible: the same amount went from the previous pool to your account and from your account into the updated pool, a few moments apart", visibility: "public" },
+      { label: "Your earlier private payments", value: "Still private: the move shows only this amount and your account", visibility: "private" },
+    ];
+  }
+
   const trimZeros = (v: string) => (v.includes(".") ? v.replace(/0+$/, "").replace(/\.$/, "") : v) || "0";
 
   async function publicBalances(horizonUrl: string, address: string): Promise<Balances["public"]> {
@@ -604,6 +770,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       const s = need();
       opts?.onProgress?.({ stage: "preparing" });
       try { await s.client.sync(); } catch (e) { throw mapUpstreamError(e); }
+      await syncPrevious();
       const tip = await rpc<{ sequence: number }>("getLatestLedger", {});
       const stored = await loadReceipts(s.owner);
       const seen = new Set(stored.seenNotes);
@@ -638,17 +805,82 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
 
     async balances(): Promise<Balances> {
       const s = need();
-      const priv: Balances["private"] = [];
-      for (const [asset, id] of Object.entries(config.pools) as Array<[PrivateAsset, string]>) {
-        const p = await s.account.pool({ poolContract: id });
-        try {
-          let units: bigint;
-          try { units = await p.balance(); } catch (e) { throw mapUpstreamError(e); }
-          priv.push({ asset, amount: fromBaseUnits(units) });
-        } finally { p.free(); }
-      }
+      const priv = await poolBalances(s, config.pools);
       const tip = await rpc<{ sequence: number }>("getLatestLedger", {}).catch(() => null);
-      return { public: config.horizonUrl ? await publicBalances(config.horizonUrl, s.wallet.address) : [], private: priv, syncedThroughLedger: tip?.sequence ?? null };
+      const out: Balances = { public: config.horizonUrl ? await publicBalances(config.horizonUrl, s.wallet.address) : [], private: priv, syncedThroughLedger: tip?.sequence ?? null };
+      if (prevConfig) {
+        // A failure here is the previous deployment's alone: report it, never guess an amount.
+        const p = previous.session;
+        let failed = previous.error;
+        let held: Balances["private"] = [];
+        if (p && !failed) {
+          try { held = await poolBalances(p, prevConfig.pools); } catch (e) { failed = mapUpstreamError(e); }
+        }
+        out.previous = failed || !p
+          ? { private: [], unavailable: { code: failed?.code ?? "KEYS_MISSING", message: failed?.message ?? "The previous pool isn't open on this device." } }
+          : { private: held };
+      }
+      return out;
+    },
+
+    async moveToCurrentPool(asset, opts = {}) {
+      const s = need();
+      const fromPool = prevConfig?.pools[asset];
+      if (!prevConfig || !fromPool) {
+        throw new PrivateError("NO_PREVIOUS_DEPLOYMENT", prevConfig ? `There is no previous ${asset} pool to move funds from. Nothing was moved.` : "There is no previous pool to move funds from. Nothing was moved.");
+      }
+      const toPool = poolFor(asset);
+      const p = previous.session;
+      if (!p) throw previous.error ?? new PrivateError("KEYS_MISSING", "The previous pool isn't open on this device. Nothing was moved.");
+      if (opts.signal?.aborted) throw new PrivateError("INVALID_INPUT", "Cancelled. Nothing was moved.");
+      const emit = (step: "withdraw" | "deposit") => (e: ProgressEvent) => { try { opts.onProgress?.({ ...e, step }); } catch { /* the app's */ } };
+
+      // 1. Everything spendable in the previous pool, after its fee on every step.
+      emit("withdraw")({ stage: "preparing" });
+      try { await p.client.sync(); } catch (e) { throw mapUpstreamError(e); }
+      let units: bigint;
+      const from = await p.account.pool({ poolContract: fromPool });
+      try { units = from.maxSpend ? await from.maxSpend() : await from.balance(); } catch (e) { throw mapUpstreamError(e); } finally { from.free(); }
+      if (units <= 0n) throw new PrivateError("INSUFFICIENT_BALANCE", `There is no ${asset} in the previous pool to move (after its fee). Nothing was moved.`);
+      // 2. Before anything leaves the previous pool: would the current pool take it?
+      const to = await s.account.pool({ poolContract: toPool });
+      try { await to.checkDeposit?.(units); } catch (e) {
+        const err = mapUpstreamError(e);
+        throw new PrivateError(err.code, `The updated pool wouldn't accept ${fromBaseUnits(units)} ${asset} (${err.message}). Nothing was moved.`, { cause: e });
+      } finally { to.free(); }
+      const amount = fromBaseUnits(units);
+
+      // 3. Withdraw to the user's own account; execute() returns only once Stellar confirms it.
+      const self = s.wallet.address;
+      const hidden: { channel?: string } = {};
+      const spend = async (account: UpstreamAccount) => {
+        const pool = await account.pool({ poolContract: fromPool });
+        try { return await pool.withdraw(units, self); } finally { pool.free(); }
+      };
+      const withdrawal = await execute("withdraw", asset, amount, self, (x) => opts.hideSender
+        ? withHiddenSender(x, spend, (c) => { hidden.channel = c; })
+        : spend(x.account), { onProgress: emit("withdraw"), ...(opts.signal ? { signal: opts.signal } : {}) }, hidden, p);
+
+      // 4. Deposit the same amount into the current pool from the user's account.
+      let submitted = false;
+      const onDeposit = emit("deposit");
+      let deposit: Receipt;
+      try {
+        deposit = await execute("shield", asset, amount, undefined, async (x) => {
+          const pool = await x.account.pool({ poolContract: toPool });
+          try { return await pool.deposit(units); } finally { pool.free(); }
+        }, {
+          onProgress: (e) => { if (e.stage === "submitting" || e.stage === "awaiting-confirmation") submitted = true; onDeposit(e); },
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        }, undefined, s);
+      } catch (e) {
+        const err = mapUpstreamError(e);
+        // Declined, refused before submission, or failed on the ledger: the
+        // deposit can't land. Otherwise (no confirmation seen) it might have.
+        const landed = submitted && !(err.code === "WALLET_REJECTED" || (err.code === "POOL_REFUSED" && /failed on the ledger/.test(err.message)));
+        throw new MoveIncompleteError(withdrawal, landed ? "unconfirmed" : "not-sent", err);
+      }
+      return { asset, amount, withdrawal, deposit, rows: moveRows(asset, amount, self, withdrawal, deposit) } satisfies MoveReceipt;
     },
 
     async receipts() { return (await loadReceipts(need().owner)).receipts; },

@@ -2,6 +2,16 @@
 
 Notable user-visible SDK changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/) once release publication is authorized.
 
+## 0.4.0-next.7 (prerelease, npm `next`)
+
+### Added
+
+- `previousDeployment` in `createPrivateClient`, for when upstream redeploys the Testnet pools (e.g. for its next trusted-setup ceremony): the retired deployment's `deployment` and `pools` (same shapes as today's), optionally its own `circuitsBaseUrl`/`circuitLock`, `bootnodeUrl`, `loadUpstream` and `storageDirectory`. It runs its own upstream client with its own storage directory. With the same kdf domain the one key-derivation signature covers both deployments; with another domain a SEP-53 wallet signs a second message at connect. A previous deployment that can't open never fails `connect`.
+- `storageDirectory` (upstream `Storage.open({ directory })`): the current and previous deployments must use different ones.
+- `Balances.previous` (only with `previousDeployment`): the private balance per asset in the previous pools, or `unavailable` with a code. `private` still means the current deployment, so existing callers are unchanged.
+- `moveToCurrentPool(asset, { onProgress, signal, hideSender })`: withdraws everything spendable in the previous pool (`maxSpend`) to the user's own account, waits for Stellar to confirm it, then deposits that amount into the current pool. Checks the current pool would accept the deposit before anything moves. Progress events carry `step: "withdraw" | "deposit"`. Returns a `MoveReceipt` whose rows say plainly what was public: both transactions, the amount and the account at both edges, and that this links the old and new pool positions. `hideSender` applies to the withdrawal only.
+- `NO_PREVIOUS_DEPLOYMENT` and `MOVE_INCOMPLETE` (appended codes). `MoveIncompleteError` (a `PrivateError`) carries the confirmed withdrawal receipt and whether the deposit was `not-sent` (funds are in the public balance) or `unconfirmed` (check balances before retrying).
+
 ## 0.4.0-next.6 (prerelease, npm `next`)
 
 ### Added
