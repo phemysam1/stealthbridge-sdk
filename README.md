@@ -262,6 +262,48 @@ const receipts = await client.receipts();               // each row says private
 | Proving | Upstream's prover Web Worker, multi-threaded only on a cross-origin isolated page (about 2x faster on 8 threads). Upstream allows each proof 30 seconds; a timeout before anything was signed is retried once, otherwise it is `PROOF_FAILED` and nothing is sent. |
 | Same keys everywhere | The same account derives the same shielded keys in the browser and in upstream's CLI, checked against fixed vectors (`tests/fixtures/spp-key-vectors.testnet.json`). |
 
+### When the pools are redeployed
+
+Upstream redeploys its Testnet pools when it changes the trusted setup (its next, larger ceremony is planned). Notes do not move by themselves: a user's notes stay in the pools they were made in, and only the pools' verifiers know the old proving keys. So after a redeploy the app reads both deployments and lets the user move their funds across.
+
+```ts
+const client = createPrivateClient({
+  // …as above, for the new deployment…
+  deployment: newDeployment,
+  pools: newPools,
+  storageDirectory: "deployment-2026-12",       // a fresh directory for the new deployment
+  previousDeployment: {
+    deployment: oldDeployment,                   // the deployments.json you used until now (with your own pools)
+    pools: oldPools,                             // same shape as `pools`
+    circuitsBaseUrl: "/spp-previous/circuits/",  // the circuits its verifier was built for
+    circuitLock: oldCircuitLock,
+    // storageDirectory omitted: it keeps the history this device already synced
+  },
+});
+
+const { private: current, previous } = await client.balances();   // previous?.private, previous?.unavailable
+const receipt = await client.moveToCurrentPool("EURC", { onProgress }); // e.step: "withdraw" | "deposit"
+```
+
+What the move does and shows, in this order:
+
+1. Reads what is spendable in the previous pool after its fees, and checks the current pool would accept that deposit. If not, nothing moves.
+2. **Public:** withdraws it to the user's own account and waits until Stellar confirms it. `hideSender` sends this step through the relay; the account still receives it.
+3. **Public:** deposits the same amount from that account into the current pool (the pool's fee comes out of it).
+
+Both edges show the amount, the account and the time, so anyone can link the old and the new pool position. Earlier private payments inside the old pool stay private. Say this to users before they approve (`receipt.rows` has it in plain words). If the deposit fails after the withdrawal, the call throws `MoveIncompleteError` (`MOVE_INCOMPLETE`): with `deposit: "not-sent"` the funds are in the user's public balance and nothing was lost; with `"unconfirmed"` the deposit was submitted but not seen confirmed, so check balances before retrying. It never reports success early.
+
+**Checklist for app integrators** when upstream announces a redeploy:
+
+- [ ] Keep the old `deployments.json` (plus your own pools) and the old circuits and `circuits.json`, and serve the old circuits at a second path. If upstream ships a new client version, keep serving the old one too and pass it as `previousDeployment.loadUpstream`.
+- [ ] Check the new manifest's `kdf_domain`. Same domain: one wallet signature covers both deployments. Another domain: SEP-53 wallets are asked to sign a second key-derivation message at unlock; tell users why. Device-key users need nothing extra.
+- [ ] Give the new deployment a new `storageDirectory` and leave `previousDeployment.storageDirectory` unset.
+- [ ] Keep a history service for the old contracts: devices that rebuild old history need it past the RPC's ~7-day window. StealthBridge's `/v1/history` must keep archiving the previous deployment's contracts (backend change, not in this SDK); otherwise set `previousDeployment.bootnodeUrl` to one that does.
+- [ ] If you use `hideSender` for the withdrawal, the relay must accept the previous pool's contract.
+- [ ] Previous pools must stay alive on Testnet (TTL) until users have moved; the StealthBridge TTL keeper covers locked previous deployments.
+- [ ] Show "Funds in the previous pool" only when `balances().previous` holds something, and show the move's public steps before the wallet prompt.
+- [ ] Mainnet stays refused: a previous deployment on another network throws `MAINNET_BLOCKED`.
+
 ### Page headers for faster proofs
 
 Send `Document-Isolation-Policy: isolate-and-credentialless` on the HTML page that runs private payments (exported as `PROVER_ISOLATION_HEADERS`). Do **not** use `Cross-Origin-Opener-Policy: same-origin` with `Cross-Origin-Embedder-Policy`: that also enables threads but breaks popup wallets (Albedo, xBull web) and WalletConnect's iframe. Browsers without Document-Isolation-Policy (Safari, Firefox) prove on one thread.
