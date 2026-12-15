@@ -28,3 +28,9 @@ The upstream client (stellar-private-payments 0.5.0: about 13 MB of JavaScript, 
 - Stellar Wallets Kit and wallet code, which never see witnesses.
 
 **Residual trust:** the app's origin still serves the SDK itself (inside the app's bundle) and the Content-Security-Policy header. A compromised origin or deploy could serve an SDK without these checks, so this protects against swapped static files, a CDN or cache serving other bytes for the upstream client, and a dependency swap after the pin, but not against a compromised app build. Closing that needs the code to be checked by something the origin doesn't serve: a signed, reproducible release the browser checks before running it (for example a browser extension or an installed app that pins the release hash), or Web Package / isolated web app signing as browsers support it. Not built.
+
+## History request metadata
+
+The SDK gives the upstream client the public deployment, RPC and optional history service configuration, not the user's wallet or note IDs as history filters. `backgroundSync()` and `sync()` are called without user-specific filter arguments. The SDK's follow-up `getLatestLedger` request has empty parameters. Note matching and receipt generation use local storage and the account's local note scan.
+
+`tests/private-history.test.mjs` compares the SDK boundary and its direct RPC request for two fresh wallets with different local notes. This does **not** prove that every request emitted inside the pinned upstream WASM is identical: an upstream network trace, devices with different sync cursors, IP/timing metadata, and provider retention still require independent review. Do not interpret this test as a guarantee that history requests cannot be correlated.
