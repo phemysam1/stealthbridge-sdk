@@ -19,6 +19,8 @@ import type {
 } from "./types.js";
 import { loadUpstream, type UpstreamAccount, type UpstreamClient, type UpstreamExecuteResult, type UpstreamModule, type UpstreamNote, type UpstreamSigner, type UpstreamStorage } from "./upstream.js";
 import { WALLETS, WalletKitAdapter, walletError, type WalletKitOptions } from "./wallets.js";
+import { accountRelay, preparePasskeyDeposit, simulate, type PasskeyAccount } from "../passkey/account.js";
+import { decodeScVal, fromB64, readInvokeEnvelope } from "../passkey/xdr.js";
 
 const PUBLIC_PASSPHRASE = "Public Global Stellar Network ; September 2015";
 
@@ -73,6 +75,13 @@ export interface PrivateClientConfig {
    * and the pool transaction built for the channel: never keys or your address.
    */
   relayUrl?: string;
+  /**
+   * The app's session-authenticated BFF route for the backend's account relay
+   * (`/v1/account/smart-accounts/oz/relay`), e.g. "/api/account/relay". A
+   * passkey account's deposits go through it: the relay pays the fee for
+   * exactly a deposit from the account into one of its locked pools.
+   */
+  accountRelayUrl?: string;
   /**
    * Label of this deployment's upstream storage (synced pool history and
    * notes): letters, digits, ".", "_" or "-". The SDK maps it to the OPFS
@@ -152,6 +161,8 @@ interface Session {
   storage: UpstreamStorage;
   client: UpstreamClient;
   account: UpstreamAccount;
+  /** Set for a passkey account session (`connectPasskey`). */
+  passkey?: PasskeyAccount;
 }
 
 interface StoredReceipts { receipts: Receipt[]; seenNotes: string[]; ownLedgers: number[] }
@@ -179,6 +190,13 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   proverInfo(): { mode: "serial" | "threaded" | "custom"; threads: number | null } | null;
   /** Connect an already-built signer (tests, or an app that owns wallet UI). */
   connectSigner(walletId: WalletId, signer: StellarSigner, opts?: { hardware?: boolean; name?: string }): Promise<WalletCapabilities>;
+  /**
+   * Connect a passkey account (`@stealthbridge/sdk/passkey`). Shielded keys
+   * come from its PRF (or device) seed; deposits are passkey-signed and paid
+   * by the account relay; sends and withdrawals always use the hidden-sender
+   * relay, because the account can't pay fees itself.
+   */
+  connectPasskey(account: PasskeyAccount): Promise<WalletCapabilities>;
 } {
   if (config.networkPassphrase === PUBLIC_PASSPHRASE || (config.network as string) !== "testnet") {
     throw new PrivateError("MAINNET_BLOCKED", "Private payments run on Stellar Testnet only.");
@@ -396,6 +414,92 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     return caps;
   }
 
+  async function connectPasskey(pk: PasskeyAccount): Promise<WalletCapabilities> {
+    if (pk.record.networkPassphrase !== config.networkPassphrase) throw new PrivateError("MAINNET_BLOCKED", "Passkey accounts run on Stellar Testnet only.");
+    await disconnect();
+    const m = await mod();
+    const device = await pk.identity();
+    const refuse = async (): Promise<string> => { throw new PrivateError("UNSUPPORTED_WALLET", "A passkey account signs only pool deposits."); };
+    const wallet: StellarSigner = { address: pk.address, signTransaction: refuse, signAuthEntry: refuse };
+    const { storage, client, account } = await openDeployment(m, currentTarget, deviceSigner(device), device, device.address, undefined);
+    const caps: WalletCapabilities = {
+      walletId: "passkey", walletName: "Passkey account", address: pk.address,
+      signMessage: false, signAuthEntry: true, keySource: pk.keySource, hardware: false,
+    };
+    session = { m, wallet, walletId: "passkey", caps, owner: device.address, device, storage, client, account, passkey: pk };
+    void client.backgroundSync().catch(() => undefined);
+    if (previousTarget) {
+      previous = { session: null, error: new PrivateError("UNSUPPORTED_WALLET", "A passkey account only uses the current pools.") };
+    }
+    return caps;
+  }
+
+  /**
+   * Who upstream builds and simulates a passkey deposit for: upstream needs a
+   * G account that can pay (its sequence, its funds check, the simulation),
+   * so the asset's issuer stands in for a classic asset (it mints what it
+   * sends) and the guardian for XLM. The stand-in never signs and never
+   * appears on-chain: the call is rebuilt with the passkey account as sender.
+   */
+  function standInFor(pool: string, pk: PasskeyAccount): string {
+    const p = config.deployment.pools.find((x) => x.poolContractId === pool);
+    return p?.asset.kind === "classic" && p.asset.issuer ? p.asset.issuer : pk.guardian;
+  }
+
+  async function passkeyDeposit(s: Session, asset: PrivateAsset, pool: string, units: bigint): Promise<UpstreamExecuteResult | string> {
+    const pk = s.passkey!;
+    if (!pk.profile.pools.some((p) => p.pool === pool && p.asset === asset)) {
+      throw new PrivateError("UNSUPPORTED_WALLET", `This passkey account can't deposit into the ${asset} pool ${pool}.`);
+    }
+    if (!config.accountRelayUrl) throw new PrivateError("RELAY_UNAVAILABLE", "Deposits from a passkey account need the account relay, which isn't configured here. Nothing was sent.");
+    const relay = accountRelay(config.accountRelayUrl);
+    const standIn = standInFor(pool, pk);
+    let hash: string | null = null;
+    let failure: unknown = null;
+    const refuse = async (): Promise<string> => { throw new PrivateError("UNSUPPORTED_WALLET", "Only the deposit transaction is expected here."); };
+    const signer: UpstreamSigner = {
+      getPublicKey: async () => standIn,
+      signMessage: refuse,
+      signAuthEntry: refuse,
+      async signTransaction(xdr) {
+        try {
+          const { func } = readInvokeEnvelope(fromB64(xdr));
+          if (func.kind !== "invoke") throw new PrivateError("INVALID_INPUT", "Not a pool deposit. Nothing was sent.");
+          const plan = await preparePasskeyDeposit(rpc, pk, func.call, standIn);
+          const signed = await pk.signAuthEntry(plan.entry, { networkPassphrase: config.networkPassphrase, expirationLedger: plan.latestLedger + 60 });
+          hash = (await relay({ func: plan.func, auth: [signed] })).hash;
+        } catch (e) { failure = e; }
+        // Stop upstream here: the relay submits the account's transaction.
+        throw Object.assign(new Error("passkey deposit handed to the account relay"), { code: "PASSKEY_HANDOFF" });
+      },
+    };
+    const acct = await s.client.account({ networkPassphrase: config.networkPassphrase, userAddress: s.owner, signerAddress: standIn }, signer);
+    try {
+      const p = await acct.pool({ poolContract: pool });
+      let result: UpstreamExecuteResult | undefined;
+      try { result = await p.deposit(units); } catch (e) { if (hash === null && failure === null) throw e; } finally { p.free(); }
+      if (failure !== null) throw failure;
+      if (hash !== null) return hash;
+      return result!;
+    } finally { acct.free(); }
+  }
+
+  /** Public balances of a contract account: each pool token's `balance(account)`, simulated. */
+  async function contractBalances(pk: PasskeyAccount): Promise<Balances["public"]> {
+    const out: Balances["public"] = [];
+    for (const [asset, id] of Object.entries(config.pools) as Array<[PrivateAsset, string]>) {
+      const token = config.deployment.pools.find((x) => x.poolContractId === id)?.tokenContractId;
+      if (!token) continue;
+      const sim = await simulate(rpc, pk.guardian, { kind: "invoke", call: { contract: token, fn: "balance", args: [{ type: "address", value: pk.address }] } });
+      const xdr = sim.results?.[0]?.xdr;
+      if (sim.error || !xdr) throw new PrivateError("NETWORK", `Couldn't read the account's ${asset} balance.`);
+      const v = decodeScVal(fromB64(xdr));
+      if (v.type !== "i128") throw new PrivateError("NETWORK", `Unexpected ${asset} balance.`);
+      out.push({ asset, amount: fromBaseUnits(v.value) });
+    }
+    return out;
+  }
+
   /** Open one deployment's upstream client and derive this user's shielded keys in it. */
   async function openDeployment(m: UpstreamModule, t: Target, signer: StellarSigner, device: DeviceIdentity | null, owner: string,
     cached: { message: string; signature: string } | undefined): Promise<{ storage: UpstreamStorage; client: UpstreamClient; account: UpstreamAccount }> {
@@ -582,7 +686,8 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     const tx = hashes.length > 1 ? `${hashes.length} transactions` : "Transaction";
     if (kind === "shield") {
       rows.push({ label: "Amount moved into your private balance", value: `${amount} ${asset}`, visibility: "public" });
-      rows.push({ label: "Your Stellar account", value: s.wallet.address, visibility: "public" });
+      rows.push({ label: s.passkey ? "Your passkey account" : "Your Stellar account", value: s.wallet.address, visibility: "public" });
+      if (s.passkey) rows.push({ label: "Network fee paid by the StealthBridge relay (it submitted the deposit)", value: "Shown on the ledger", visibility: "public" });
     } else if (kind === "withdraw") {
       rows.push({ label: "Amount moved out to a Stellar account", value: `${amount} ${asset}`, visibility: "public" });
       rows.push({ label: "Receiving account", value: counterparty ?? s.wallet.address, visibility: "public" });
@@ -699,6 +804,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   return {
     network: "testnet",
     connectSigner,
+    connectPasskey,
     proverInfo: () => session?.client.proverInfo() ?? null,
 
     listWallets: (): Promise<WalletOption[]> => wallets.list(),
@@ -726,6 +832,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       const units = toBaseUnits(amount);
       const pool = poolFor(asset);
       return execute("shield", asset, amount, undefined, async (s) => {
+        if (s.passkey) return passkeyDeposit(s, asset, pool, units);
         const p = await s.account.pool({ poolContract: pool });
         try { return await p.deposit(units); } finally { p.free(); }
       }, opts);
@@ -744,7 +851,9 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
             : await p.transferToKeys(recipient.notePublicKey, recipient.encryptionPublicKey, units);
         } finally { p.free(); }
       };
-      return execute("private-send", asset, amount, to.trim(), (s) => opts?.hideSender
+      // A passkey account can't pay fees: its spends always use the relay.
+      const hide = Boolean(opts?.hideSender || session?.passkey);
+      return execute("private-send", asset, amount, to.trim(), (s) => hide
         ? withHiddenSender(s, spend, (c) => { hidden.channel = c; })
         : spend(s.account), opts, hidden);
     },
@@ -759,7 +868,8 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
         const p = await account.pool({ poolContract: pool });
         try { return await p.withdraw(units, recipient.address); } finally { p.free(); }
       };
-      return execute("withdraw", asset, amount, recipient.address, (s) => opts?.hideSender
+      const hide = Boolean(opts?.hideSender || session?.passkey);
+      return execute("withdraw", asset, amount, recipient.address, (s) => hide
         ? withHiddenSender(s, spend, (c) => { hidden.channel = c; })
         : spend(s.account), opts, hidden);
     },
@@ -807,7 +917,8 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       const s = need();
       const priv = await poolBalances(s, config.pools);
       const tip = await rpc<{ sequence: number }>("getLatestLedger", {}).catch(() => null);
-      const out: Balances = { public: config.horizonUrl ? await publicBalances(config.horizonUrl, s.wallet.address) : [], private: priv, syncedThroughLedger: tip?.sequence ?? null };
+      const pub = s.passkey ? await contractBalances(s.passkey) : config.horizonUrl ? await publicBalances(config.horizonUrl, s.wallet.address) : [];
+      const out: Balances = { public: pub, private: priv, syncedThroughLedger: tip?.sequence ?? null };
       if (prevConfig) {
         // A failure here is the previous deployment's alone: report it, never guess an amount.
         const p = previous.session;
@@ -825,6 +936,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
 
     async moveToCurrentPool(asset, opts = {}) {
       const s = need();
+      if (s.passkey) throw new PrivateError("UNSUPPORTED_WALLET", "A passkey account only uses the current pools. Nothing was moved.");
       const fromPool = prevConfig?.pools[asset];
       if (!prevConfig || !fromPool) {
         throw new PrivateError("NO_PREVIOUS_DEPLOYMENT", prevConfig ? `There is no previous ${asset} pool to move funds from. Nothing was moved.` : "There is no previous pool to move funds from. Nothing was moved.");
@@ -898,6 +1010,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
       }
       const text = await encryptBackup(payload, passphrase);
       await store.put("last-backup-at", payload.createdAt);
+      if (s.passkey) await store.put(`passkey-backup:${s.wallet.address}`, payload.createdAt);
       return new Blob([text], { type: "application/json" });
     },
 

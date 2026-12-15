@@ -41,6 +41,18 @@ const expectedPackageFiles = [
   "dist/organization-team.js",
   "dist/oz-smart-accounts.d.ts",
   "dist/oz-smart-accounts.js",
+  "dist/passkey/account.d.ts",
+  "dist/passkey/account.js",
+  "dist/passkey/auth.d.ts",
+  "dist/passkey/auth.js",
+  "dist/passkey/index.d.ts",
+  "dist/passkey/index.js",
+  "dist/passkey/profile.d.ts",
+  "dist/passkey/profile.js",
+  "dist/passkey/webauthn.d.ts",
+  "dist/passkey/webauthn.js",
+  "dist/passkey/xdr.d.ts",
+  "dist/passkey/xdr.js",
   "dist/privacy-rails-v2.d.ts",
   "dist/privacy-rails-v2.js",
   "dist/private/address.d.ts",
@@ -97,7 +109,8 @@ const budgets = {
   // Measured 86,084 B after re-pinning privacy rails to the canonical v2 lock (longer, accurate blockers).
   // Measured 89,685 B after adding the typed two-rail privacy module (privacy-rails-v2).
   // Measured 93,412 B after adding feature-readiness and payment-requests (idempotency, replay, error codes).
-  packedBytes: 95_000,
+  // Measured 107,190 B after adding the passkey account entry (@stealthbridge/sdk/passkey, E1).
+  packedBytes: 110_000,
   // Reviewed observation-health .js and .d.ts add 2,841 bytes over v0.2.
   // Additional typed platform capability validators remain dependency-free.
   // Preserve a bounded size budget with reviewed headroom.
@@ -124,7 +137,8 @@ const budgets = {
   // module (verified Testnet artifacts, wallet-address derivation, relay validators).
   // Measured 339,303 B after adding the typed two-rail privacy module (privacy-rails-v2).
   // Measured 350,394 B after adding feature-readiness and payment-requests modules.
-  unpackedBytes: 355_000,
+  // Measured 376,130 B after adding the passkey account entry (@stealthbridge/sdk/passkey, E1).
+  unpackedBytes: 385_000,
   // Reviewed 22,718-byte full bundle after restoring read-only governance and platform clients.
   // Allow bounded headroom, not a blanket removal of browser-size limits.
   // 25,755 measured after adding strictly validated, dependency-free governance snapshot.
@@ -268,6 +282,11 @@ describe("published package contract", { concurrency: false }, () => {
         types: "./dist/private/index.d.ts",
         import: "./dist/private/index.js",
         default: "./dist/private/index.js"
+      },
+      "./passkey": {
+        types: "./dist/passkey/index.d.ts",
+        import: "./dist/passkey/index.js",
+        default: "./dist/passkey/index.js"
       }
     });
     assert.equal(packageJson.type, "module");

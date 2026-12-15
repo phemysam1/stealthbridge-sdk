@@ -38,7 +38,11 @@ export interface StellarSigner {
  * - `wallet-message`: derived from a SEP-53 signMessage (same account → same keys in any SEP-53 wallet);
  * - `device-key`: a key generated and held on this device, encrypted at rest; needs a backup file.
  */
-export type ShieldedKeySource = "wallet-message" | "device-key";
+export type ShieldedKeySource = "wallet-message" | "device-key"
+  /** Passkey account: a seed from the passkey's PRF output (same passkey, same keys on every synced device). */
+  | "passkey-prf"
+  /** Passkey account without PRF: a device-held seed; the backup file is required. */
+  | "passkey-device-seed";
 
 export interface WalletCapabilities {
   walletId: WalletId;
@@ -202,7 +206,15 @@ export type PrivateErrorCode =
    * the deposit into the current pool did not. The funds are in the user's
    * public balance (see `MoveIncompleteError`); nothing was lost.
    */
-  | "MOVE_INCOMPLETE";
+  | "MOVE_INCOMPLETE"
+  /** Passkeys aren't available here, the authenticator lacks P-256 or user verification, or it answered for something else. Nothing was sent. */
+  | "PASSKEY_UNAVAILABLE"
+  /** The passkey prompt was cancelled or timed out. Nothing was sent. */
+  | "PASSKEY_REJECTED"
+  /** A passkey account whose shielded keys are device-held needs its backup file saved before it can be deployed. */
+  | "BACKUP_REQUIRED"
+  /** The account on the network (or the passkey that answered) is not this passkey account's. Nothing was sent. */
+  | "ACCOUNT_MISMATCH";
 
 export interface PrivateClient {
   readonly network: StellarNetwork;

@@ -108,7 +108,7 @@ export function validRelaySubmission(v: unknown): v is RelaySubmission {
 }
 
 export type RelayResponse =
-  | { success: true; hash: string; status: "submitted" | "pending"; kind: "deploy" | "transfer" | "wallet" }
+  | { success: true; hash: string; status: "submitted" | "pending"; kind: "deploy" | "transfer" | "wallet" | "pool" }
   | { success: false; error: string; errorCode: string };
 
 /**
@@ -121,7 +121,7 @@ export function validRelayResponse(v: unknown): v is RelayResponse {
   if (o.success === true) {
     return typeof o.hash === "string" && /^[a-f0-9]{64}$/.test(o.hash) &&
       (o.status === "submitted" || o.status === "pending") &&
-      (o.kind === "deploy" || o.kind === "transfer" || o.kind === "wallet");
+      (o.kind === "deploy" || o.kind === "transfer" || o.kind === "wallet" || o.kind === "pool");
   }
   return o.success === false && typeof o.error === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(o.error) &&
     o.errorCode === o.error;

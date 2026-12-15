@@ -53,7 +53,7 @@ Keys, notes, witnesses and proofs never leave the device through this package.
 
 | Version | npm dist-tag | Status |
 | --- | --- | --- |
-| `0.4.0-next.7` | `next` | Prerelease after the confidential-payments reset, with `@stealthbridge/sdk/private` (adds `previousDeployment` and `moveToCurrentPool` for pool redeploys). Published by the tag-triggered release workflow with npm provenance. |
+| `0.4.0-next.8` | `next` | Prerelease after the confidential-payments reset, with `@stealthbridge/sdk/private` and `@stealthbridge/sdk/passkey` (adds the personal passkey account). Published by the tag-triggered release workflow with npm provenance. |
 | `0.3.0` | `latest` | Published before the reset (MIT). Contains the removed public-payment and corridor APIs; do not build new work on it. |
 
 | Capability | Status |
@@ -186,14 +186,40 @@ Fintech API credentials and webhooks get their own client in Phase 3.
 
 ## Passkey accounts (Phase 1b)
 
-Helpers for OpenZeppelin `stellar-accounts` v0.8.0 accounts on Testnet:
+`@stealthbridge/sdk/passkey` is the personal passkey account (`personal-passkey-v1`, OpenZeppelin `stellar-accounts` v0.8.0, contracts `accounts/`) on Stellar Testnet: a device passkey instead of a seed phrase, allowed only to deposit into the locked shielded pools, with the user's own Stellar wallet as guardian (it can only replace the passkey). Browser-only: WebAuthn and Web Crypto, no runtime dependency.
 
-- `OZ_SMART_ACCOUNTS_TESTNET`: the pinned account WASM hash and size, WebAuthn and Ed25519 verifiers, policies, shared deployer, auth-digest scheme and relay path.
-- `passkeyKeyData(publicKey, credentialId)`, `passkeyDeploySalt(credentialId)`.
-- `predictPasskeyWallet(credentialId)` and `walletAddressFromSalt(salt)`: compute the account address before deployment.
-- `validRelaySubmission`, `validRelayResponse`: the request and response of the backend's scoped fee relay.
+The account's address is public and hides nothing by itself. Deposits from it are public; privacy comes only from the shielded pool.
 
-A passkey account's address is public and hides nothing by itself. Shielded keys for passkey users come from a separate design (a WebAuthn PRF-derived key), being specified before any build.
+```ts
+import { createPasskeyAccount, backupPasskeyKeys, deployPasskeyAccount, openPasskeyAccount, accountRelay, stellarRpc } from "@stealthbridge/sdk/passkey";
+import { createPrivateClient } from "@stealthbridge/sdk/private";
+
+// 1. Passkey (P-256, user verification required, PRF requested) and shielded-key seed. Nothing on-chain yet.
+const { record, backupRequired } = await createPasskeyAccount({ guardian: walletAddress, userName: "Ada" });
+// record.keySource: "passkey-prf" (keys follow the passkey) or "passkey-device-seed" (device-held).
+if (backupRequired) await download(await backupPasskeyKeys(record, passphrase)); // required before deploying
+
+// 2. Deploy: the guardian wallet authorises the exact deployment (signAuthEntry); the relay pays.
+await deployPasskeyAccount(record, { guardian: walletSigner, rpc: stellarRpc(rpcUrl), relay: accountRelay("/api/account/relay") });
+
+// 3. Use it as the private client's account: deposits are passkey-signed and relay-paid.
+const account = await openPasskeyAccount(record);
+const client = createPrivateClient({ ...config, accountRelayUrl: "/api/account/relay", relayUrl: "/api/relay/private" });
+await client.connectPasskey(account);
+await client.shield("EURC", "10"); // one passkey prompt
+```
+
+- **Address:** `contractId(network, guardian, sha256(credential id))`. The guardian deploys it, so nobody else can take the address, and it approves the constructor arguments (passkey key, guardian, the locked pools and tokens, daily limits, verifier and policy from `PERSONAL_PASSKEY_TESTNET`).
+- **RP ID:** `PERSONAL_PASSKEY_TESTNET.webauthn.rpId` (`stealthbridge.vercel.app`), a copy of the contracts manifest checked by the tests. Don't hard-code another.
+- **Shielded keys:** PRF output → HKDF-SHA256 → a 32-byte seed → a local Ed25519 key that only answers the SEP-53 key-derivation message (the device-key path). It is never funded and never signs a transaction. PRF counts only when the authenticator returns real output (at creation, else one assertion right after). Without it, the seed is random and device-held, and `deployPasskeyAccount` refuses with `BACKUP_REQUIRED` until a backup file is saved.
+- **New device:** `restorePasskeyAccount({ rpc })` signs in with the passkey alone (its user handle names the guardian, the account's on-chain passkey must match); PRF gives the same keys. Device-seed accounts restore the backup file (`client.restoreKeys`).
+- **Deposits:** upstream's client (0.5.0) can only build a pool transaction for a G account that pays, so it proves and simulates the deposit for a stand-in (the asset issuer, which mints what it sends; the guardian for XLM). The SDK then rebuilds the same `transact` with the passkey account as `sender` (the proof doesn't bind the sender), re-simulates, checks the authorisation is exactly `transact` with one nested `transfer(account → pool)`, gets one passkey assertion and hands `{func, auth}` to the account relay. The stand-in never signs and never appears on-chain.
+- **Signing:** `signPasskeyAuthEntry` produces OpenZeppelin v0.8.0's `AuthPayload` with one context rule id per context (deposit: the pool's rule, then its token's rule) and the WebAuthn assertion over the account's auth digest. Calls the account would refuse are refused before any prompt. Checked byte for byte against a passkey-signed Testnet transaction.
+- **Sends and withdrawals** from a passkey session always use the hidden-sender relay (`relayUrl`): the account can't pay fees. Withdrawals go to a G account.
+- **Guardian recovery:** `buildPasskeyRotation` builds `rotate_passkey(new key)` with the guardian as the recovery rule's `Delegated` signer; the guardian signs its entry with signAuthEntry (`signAccountAuthEntry`). `rotatePasskey` also simulates, has the guardian sign and pay the transaction, and waits for Stellar. The old PRF seed goes with the old passkey: keep a backup file.
+- Errors (appended codes): `PASSKEY_UNAVAILABLE`, `PASSKEY_REJECTED`, `BACKUP_REQUIRED`, `ACCOUNT_MISMATCH`.
+
+The older helpers for OpenZeppelin's shared kit account stay in the main entry: `OZ_SMART_ACCOUNTS_TESTNET`, `passkeyKeyData`, `passkeyDeploySalt`, `predictPasskeyWallet`, `walletAddressFromSalt`, `validRelaySubmission`, `validRelayResponse`.
 
 ## Errors
 

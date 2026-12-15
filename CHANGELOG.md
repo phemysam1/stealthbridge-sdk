@@ -2,6 +2,18 @@
 
 Notable user-visible SDK changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/) once release publication is authorized.
 
+## 0.4.0-next.8 (prerelease, npm `next`)
+
+### Added
+
+- `@stealthbridge/sdk/passkey`: the personal passkey account (`personal-passkey-v1`, OpenZeppelin stellar-accounts v0.8.0) on Testnet. `createPasskeyAccount` (WebAuthn P-256, user verification required, PRF at create or the first assertion; returns `keySource` `passkey-prf` or `passkey-device-seed` and `backupRequired`), `backupPasskeyKeys`, `deployPasskeyAccount` (guardian-authorised, relay-paid, read back on-chain), `openPasskeyAccount`, `restorePasskeyAccount`, `signPasskeyAuthEntry`, `signAccountAuthEntry`, `buildPasskeyRotation` / `rotatePasskey`, `accountRelay`, `PERSONAL_PASSKEY_TESTNET` (the contracts manifest, including the RP ID).
+- `connectPasskey(account)` and `accountRelayUrl` in `createPrivateClient`: a passkey account as the pool sender for `shield` (passkey-signed, relay-paid) with shielded keys from the PRF (or device) seed. Sends and withdrawals from it always use the hidden-sender relay. `balances().public` reads the account's token balances.
+- `ShieldedKeySource` values `passkey-prf` and `passkey-device-seed`; error codes `PASSKEY_UNAVAILABLE`, `PASSKEY_REJECTED`, `BACKUP_REQUIRED`, `ACCOUNT_MISMATCH` (appended; existing codes unchanged).
+
+### Fixed
+
+- `validRelayResponse` accepts the relay's `kind: "pool"` (a sponsored pool deposit), which the backend already returned.
+
 ## 0.4.0-next.7 (prerelease, npm `next`)
 
 ### Added

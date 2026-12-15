@@ -57,3 +57,22 @@ test("the public names of the private entry resolve at runtime and in the declar
     assert.match(types, new RegExp(`export (interface|type) ${name}\\b`), `types.d.ts lacks ${name}`);
   }
 });
+
+test("the passkey entry is exported with types, and its graph is browser-only", async () => {
+  assert.deepEqual(pkg.exports["./passkey"], { types: "./dist/passkey/index.d.ts", import: "./dist/passkey/index.js", default: "./dist/passkey/index.js" });
+  const files = await graph(path.join(root, "dist/passkey/index.js"));
+  for (const [file, source] of files) {
+    const rel = path.relative(root, file);
+    for (const [, spec] of source.matchAll(SPECIFIER)) {
+      if (spec.startsWith(".")) continue;
+      assert.ok(PEERS.some((p) => spec === p || spec.startsWith(`${p}/`)), `${rel} imports ${spec}, which is not an optional peer`);
+    }
+    assert.doesNotMatch(source, /\bnode:|\bprocess\.env\b|\brequire\(/, `${rel} uses Node-only APIs`);
+    assert.ok(!["dist/client.js", "dist/index.js"].includes(rel), `${rel} is server/API code reached from the passkey entry`);
+  }
+  const mod = await import("../dist/passkey/index.js");
+  for (const name of ["PERSONAL_PASSKEY_TESTNET", "createPasskeyAccount", "openPasskeyAccount", "restorePasskeyAccount", "deployPasskeyAccount",
+    "backupPasskeyKeys", "signPasskeyAuthEntry", "signAccountAuthEntry", "buildPasskeyRotation", "rotatePasskey", "accountRelay", "PrivateError"]) {
+    assert.ok(name in mod, `missing runtime export ${name}`);
+  }
+});

@@ -18,7 +18,7 @@ export interface BackupPayload {
   /** The wallet account that connected, which may differ from `owner`. */
   wallet: string;
   keySource: ShieldedKeySource;
-  /** Device Ed25519 seed, base64; only for `device-key`. */
+  /** Device Ed25519 seed, base64; for every source but `wallet-message`. */
   deviceSeed?: string;
   /** Key of the upstream encrypted note database, base64. */
   databaseKey: string;
@@ -77,7 +77,7 @@ export async function decryptBackup(text: string, passphrase: string): Promise<B
     throw new PrivateError("INVALID_INPUT", "Wrong passphrase, or the backup file is damaged.", { cause });
   }
   const payload = JSON.parse(new TextDecoder().decode(plain)) as BackupPayload;
-  if (!payload.owner || !payload.databaseKey || (payload.keySource === "device-key" && !payload.deviceSeed)) {
+  if (!payload.owner || !payload.databaseKey || (payload.keySource !== "wallet-message" && !payload.deviceSeed)) {
     throw new PrivateError("INVALID_INPUT", "The backup file is incomplete.");
   }
   return payload;

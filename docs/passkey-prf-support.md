@@ -1,6 +1,6 @@
 # Passkey PRF support (for the personal passkey account)
 
-Status: research note for Roadmap E1 (sdk#43), written 2026-12-14. Not built yet in the SDK.
+Status: research note for Roadmap E1 (sdk#43), written 2026-12-14. Built in `@stealthbridge/sdk/passkey` from 0.4.0-next.8 (PRF salt label `stealthbridge/passkey-prf/v1/spp-shielded-keys`, HKDF-SHA256 to the seed); the real-device pass below is still to do.
 
 ## Why PRF matters here
 
