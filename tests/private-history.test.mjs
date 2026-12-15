@@ -110,3 +110,53 @@ test("an unrelated upstream failure is not mistaken for a history mismatch", asy
   await client.connectSigner("albedo", signer);
   await assert.rejects(client.sync(), (e) => isPrivateError(e, "NETWORK"));
 });
+
+test("two fresh wallets with different local notes expose the same SDK history request shape", async () => {
+  const noteA = { id: "local-note-only-a", amount: 100_000_000n, createdAtLedger: 6_001_000 };
+  const noteB = { id: "local-note-only-b", amount: 200_000_000n, createdAtLedger: 6_001_001 };
+  const other = { ...signer, address: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF" };
+
+  async function observe(wallet, notes) {
+    const requests = [];
+    const upstreamCalls = [];
+    let publicConfig;
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ url: String(url), method: body.method, params: body.params });
+      assert.equal(body.method, "getLatestLedger");
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { sequence: 6_100_000 } }));
+    };
+    const { m } = fakeUpstream({ gap: true });
+    const pool = { async notes() { return notes; }, free() {} };
+    const account = { async derivePrivacyKeys() { return {}; }, async pool() { return pool; }, free() {} };
+    m.Client.new = async ({ storage, ...options }) => {
+      publicConfig = options;
+      return {
+        async prepareProvers() {}, proverInfo: () => ({ mode: "serial", threads: 1 }),
+        async account() { return account; },
+        async backgroundSync(...args) { upstreamCalls.push(["backgroundSync", args]); },
+        async sync(...args) { upstreamCalls.push(["sync", args]); },
+        stopBackgroundSync() {}, dispose() {},
+      };
+    };
+    const client = createPrivateClient(config(m, { bootnodeUrl: "https://history.example" }));
+    try {
+      await client.connectSigner("albedo", wallet);
+      const result = await client.sync();
+      assert.equal(result.newReceipts, notes.length);
+      return { publicConfig, upstreamCalls, requests };
+    } finally {
+      await client.disconnect();
+    }
+  }
+
+  const a = await observe(signer, [noteA]);
+  const b = await observe(other, [noteB, { ...noteA, id: "local-note-only-c" }]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a.upstreamCalls, [["backgroundSync", []], ["sync", []]]);
+  assert.deepEqual(a.requests, [{ url: "http://rpc.test", method: "getLatestLedger", params: {} }]);
+  const serialized = JSON.stringify(a);
+  for (const privateValue of [signer.address, other.address, noteA.id, noteB.id, "local-note-only-c"]) {
+    assert.ok(!serialized.includes(privateValue), "private identity and note IDs must not be sent");
+  }
+});
