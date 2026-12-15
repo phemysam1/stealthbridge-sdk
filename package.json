@@ -1,7 +1,7 @@
 {
   "name": "@stealthbridge/sdk",
   "version": "0.4.0-next.8",
-  "description": "Private USDC and EURC payments on Stellar: browser-side shielded-pool payments (Stellar Private Payments), any-wallet signing through Stellar Wallets Kit, and typed StealthBridge API clients. Testnet.",
+  "description": "Private USDC and EURC payments on Stellar: zero-knowledge shielded-pool payments (Stellar Private Payments) from any Stellar wallet or a passkey smart account, plus typed StealthBridge API clients. Testnet.",
   "keywords": [
     "stellar",
     "stablecoin",
@@ -13,7 +13,9 @@
     "privacy",
     "stellar-wallets-kit",
     "passkey",
-    "testnet"
+    "testnet",
+    "payments",
+    "soroban"
   ],
   "homepage": "https://github.com/stealthbridge-labs/stealthbridge-sdk#readme",
   "bugs": {
@@ -51,8 +53,7 @@
   ],
   "publishConfig": {
     "access": "public",
-    "provenance": true,
-    "tag": "next"
+    "provenance": true
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -60,12 +61,18 @@
     "check:version": "node -e 'const fs=require(\"node:fs\");const pkg=JSON.parse(fs.readFileSync(\"package.json\",\"utf8\"));const semver=/^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$/;if(!pkg.version||!semver.test(pkg.version)){console.error(`Invalid SemVer: ${pkg.version}`);process.exit(1);}if(process.env.GITHUB_REF&&process.env.GITHUB_REF.startsWith(\"refs/tags/v\")){const tag=process.env.GITHUB_REF.replace(/^refs\\/tags\\/v/,\"\");if(tag!==pkg.version){console.error(`Version mismatch: tag v${tag} !== package.json ${pkg.version}`);process.exit(1);}}console.log(`SDK version verified: ${pkg.name}@${pkg.version}`);'",
     "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "test:package": "npm run build && node --test --test-concurrency=1 tests/package.test.mjs",
-    "verify": "npm run check:version && npm run check:api-types && npm run typecheck && npm test",
+    "verify": "npm run check:version && npm run check:api-types && npm run typecheck && npm run check:package && npm test",
     "generate:api-types": "node scripts/generate-api-types.mjs",
-    "check:api-types": "node scripts/generate-api-types.mjs --check"
+    "check:api-types": "node scripts/generate-api-types.mjs --check",
+    "check:package": "npm run build && publint --strict && attw --pack . --profile esm-only",
+    "changeset": "changeset",
+    "version-packages": "changeset version && node scripts/sync-sdk-version.mjs"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.6",
+    "@changesets/cli": "3.2.0",
     "esbuild": "0.28.2",
+    "publint": "0.3.25",
     "typescript": "^7.0.0"
   },
   "peerDependencies": {

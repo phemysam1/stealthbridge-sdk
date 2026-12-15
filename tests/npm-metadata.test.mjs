@@ -20,9 +20,8 @@ test("README links and images are absolute so they render on npmjs.com", () => {
 
 test("README version table and install line match the package version", () => {
   assert.match(readme, new RegExp("\\| `" + pkg.version.replaceAll(".", "\\.") + "` \\|"), `README version table lacks ${pkg.version}`);
-  const prerelease = pkg.version.includes("-");
-  assert.equal(pkg.publishConfig?.tag, prerelease ? "next" : pkg.publishConfig?.tag);
-  if (prerelease) assert.match(readme, /npm install @stealthbridge\/sdk@next/);
+  // The channel is chosen by the release workflow from the version (stable → latest, -beta.N → beta), never pinned here.
+  assert.equal(pkg.publishConfig?.tag, undefined);
   assert.doesNotMatch(readme, /after the .* prerelease is published|once npm trusted publishing/i, "stale publication wording");
 });
 
@@ -40,7 +39,15 @@ test("licence field, LICENSE file and README badge agree", () => {
 test("description and keywords describe the product, not removed features", () => {
   assert.match(pkg.description, /USDC/);
   assert.match(pkg.description, /EURC/);
-  for (const k of ["stellar", "usdc", "eurc", "private-payments"]) assert.ok(pkg.keywords.includes(k), `missing keyword ${k}`);
-  for (const gone of ["smart-account", "soroban", "corridor"]) assert.ok(!pkg.keywords.includes(gone), `stale keyword ${gone}`);
+  for (const k of ["stellar", "usdc", "eurc", "private-payments", "privacy", "zero-knowledge", "stablecoin", "payments", "passkey", "soroban"]) assert.ok(pkg.keywords.includes(k), `missing keyword ${k}`);
+  for (const gone of ["smart-account", "corridor", "settlement"]) assert.ok(!pkg.keywords.includes(gone), `stale keyword ${gone}`);
   for (const field of ["homepage", "bugs", "repository"]) assert.ok(pkg[field], `missing ${field}`);
+});
+
+test("versions come from changesets: config present and the version script syncs SDK_VERSION", async () => {
+  const config = JSON.parse(await read(".changeset/config.json"));
+  assert.equal(config.access, "public");
+  assert.equal(config.baseBranch, "main");
+  assert.match(pkg.scripts["version-packages"], /changeset version && node scripts\/sync-sdk-version\.mjs/);
+  assert.match(pkg.scripts.verify, /check:package/);
 });

@@ -68,8 +68,17 @@ npm run test:package
 
 - Pin or integrity-check runtime dependencies used for cryptographic or privacy-sensitive operations. Explain and review every dependency change.
 - Preserve all upstream license and NOTICE files, including nested circuit/tooling notices.
-- Use semantic versioning and document breaking API changes.
-- Prerelease publication is handled by the repository's controlled `next` release workflow. Do not manually publish from a local machine. A stable `latest` release requires explicit maintainer approval.
+- Use semantic versioning and document breaking API changes. Versions and the changelog come from Changesets (below).
+
+## Versions and releases
+
+- **Every user-facing change adds a changeset** (`npx changeset`): it states the bump and what changed for users. `CHANGELOG.md` is generated from changesets; never edit the version or the changelog's release headings by hand.
+- **Before 1.0, semver as npm does it:** `0.MINOR` for new features or breaking changes, `0.x.PATCH` for fixes. `1.0.0` only when the API is stable and mainnet is enabled.
+- **`latest` = stable releases only.** Each stable release is approved by the owner.
+- **Prereleases** (`0.N.0-beta.M` on the `beta` dist-tag) only when an unreleased build must be tested outside this repo. Not one per change. The old `next` channel (`0.4.0-next.N`) is retired.
+- **The app depends on a stable range** (e.g. `^0.4.0`) and never on a prerelease in its `main`; during development it links a local SDK build.
+- **To release:** `npm run version-packages` (applies the changesets to `package.json`, `CHANGELOG.md` and `SDK_VERSION`), run `npm run verify`, commit, then push the tag `sdk-v<version>`. The release workflow publishes with provenance to the channel the version implies and refuses anything else. Never publish from a local machine.
+- `0.0.0-stage` and `0.3.0` are pre-reset and deprecated on npm.
 - Do not publish credentials, private data, wallet seeds, test keys or customer payment information in the package or release artifacts.
 
 ## Security and release discipline

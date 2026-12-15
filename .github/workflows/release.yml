@@ -1,8 +1,11 @@
-name: Publish prerelease to npm
-# Pushing a tag sdk-v<version> publishes @stealthbridge/sdk@<version> to the
-# `next` dist-tag with provenance, through npm trusted publishing (OIDC; no
-# token). Only -next.N prereleases are allowed; a stable or `latest` release
-# needs the owner and is refused here.
+name: Publish to npm
+# Pushing a tag sdk-v<version> publishes @stealthbridge/sdk@<version> with
+# provenance through npm trusted publishing (OIDC; no token). The version comes
+# from Changesets (`npm run version-packages`), never by hand. Channel by version
+# (policy: CONTRIBUTING.md "Versions and releases"):
+#   X.Y.Z         -> latest (stable releases only; the owner approves each one)
+#   X.Y.Z-beta.N  -> beta   (only when an unreleased build must be tested outside the repo)
+# Anything else (e.g. the retired -next.N) is refused.
 on:
   push:
     tags: ["sdk-v*"]
@@ -28,7 +31,10 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           test "${GITHUB_REF_NAME}" = "sdk-v${VERSION}" || { echo "tag ${GITHUB_REF_NAME} != sdk-v${VERSION}"; exit 1; }
-          echo "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-next\.[0-9]+$' || { echo "only -next.N prereleases publish from CI"; exit 1; }
+          if echo "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then CHANNEL=latest
+          elif echo "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$'; then CHANNEL=beta
+          else echo "only X.Y.Z (latest) or X.Y.Z-beta.N (beta) publish from CI"; exit 1; fi
+          echo "CHANNEL=${CHANNEL}" >> "$GITHUB_ENV"
       - run: npm ci --no-audit --no-fund
       - run: npm run verify
       - name: SDK_VERSION matches package.json
@@ -42,6 +48,6 @@ jobs:
           else
             echo "already=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish to the next dist-tag with provenance
+      - name: Publish with provenance to the channel for this version
         if: steps.published.outputs.already == 'false'
-        run: npm publish --tag next --provenance --access public
+        run: npm publish --tag "${CHANNEL}" --provenance --access public
