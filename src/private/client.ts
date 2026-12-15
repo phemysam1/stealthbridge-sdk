@@ -466,7 +466,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
           const { func } = readInvokeEnvelope(fromB64(xdr));
           if (func.kind !== "invoke") throw new PrivateError("INVALID_INPUT", "Not a pool deposit. Nothing was sent.");
           const plan = await preparePasskeyDeposit(rpc, pk, func.call, standIn);
-          const signed = await pk.signAuthEntry(plan.entry, { networkPassphrase: config.networkPassphrase, expirationLedger: plan.latestLedger + 60 });
+          const signed = await pk.signAuthEntry(plan.entry, { networkPassphrase: config.networkPassphrase, expirationLedger: plan.latestLedger + 60, rpc });
           hash = (await relay({ func: plan.func, auth: [signed] })).hash;
         } catch (e) { failure = e; }
         // Stop upstream here: the relay submits the account's transaction.

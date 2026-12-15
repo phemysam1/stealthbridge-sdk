@@ -13,6 +13,14 @@ import { decryptBackup } from "../dist/private/backup.js";
 import { encodeAuthEntry, sha256, field, encodeScVal, toB64 } from "../dist/passkey/xdr.js";
 import { authDigest } from "../dist/passkey/auth.js";
 import { FakeAuthenticator, fakeGuardian } from "./helpers/fake-webauthn.mjs";
+import { FakeChain } from "./helpers/fake-chain.mjs";
+
+/** The record's account deployed on a fake chain, with its current passkey. */
+function chainFor(record) {
+  const chain = new FakeChain();
+  chain.add(record.address, record.guardian, Buffer.concat([Buffer.from(record.publicKey, "hex"), Buffer.from(record.credentialId, "base64url")]));
+  return chain;
+}
 
 const TESTNET = P.networkPassphrase;
 const GUARDIAN = "GDFLUSBRWIWHOSDHCK7CQKPTSOO5FB4UBJJEQMJQLVJKIPLCKSMVDHIT";
@@ -72,7 +80,7 @@ test("no PRF: device seed, backup required before deployment, and the backup hol
 
 test("passkey signs a deposit entry: right rules, digest challenge, valid low-S P-256 signature", async () => {
   const { auth, record, store } = await created("create");
-  const acct = await openPasskeyAccount(record, { keyStore: store, credentials: auth });
+  const acct = await openPasskeyAccount(record, { keyStore: store, credentials: auth, rpc: chainFor(record).rpc });
   const pool = P.pools[1];
   const root = {
     fn: { kind: "contract", call: { contract: pool.pool, fn: "transact", args: [{ type: "void" }, { type: "void" }, { type: "address", value: record.address }] } },
@@ -97,7 +105,7 @@ test("passkey signs a deposit entry: right rules, digest challenge, valid low-S 
 test("an authenticator without user verification is refused", async () => {
   const { auth, record, store } = await created("create");
   const noUv = auth.syncedCopy({ uv: false });
-  const acct = await openPasskeyAccount(record, { keyStore: store, credentials: noUv });
+  const acct = await openPasskeyAccount(record, { keyStore: store, credentials: noUv, rpc: chainFor(record).rpc });
   const pool = P.pools[0];
   const entry = { credentials: { type: "address", address: record.address, nonce: 1n, expiration: 0, signature: { type: "void" } },
     root: { fn: { kind: "contract", call: { contract: pool.pool, fn: "transact", args: [] } }, subs: [] } };

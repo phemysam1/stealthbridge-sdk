@@ -7,9 +7,10 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createPrivateClient, MemoryKeyStore, isPrivateError } from "../dist/private/index.js";
-import { PERSONAL_PASSKEY_TESTNET as P, createPasskeyAccount, openPasskeyAccount, decodeAuthEntry, decodeHostFunction, passkeyRuleIds } from "../dist/passkey/index.js";
+import { PERSONAL_PASSKEY_TESTNET as P, createPasskeyAccount, openPasskeyAccount, restorePasskeyAccount, backupPasskeyKeys, decodeAuthEntry, decodeHostFunction, passkeyRuleIds } from "../dist/passkey/index.js";
 import { encodeTransaction, encodeAuthEntry, encodeScVal, readInvokeEnvelope, field, toB64, fromB64 } from "../dist/passkey/xdr.js";
 import { FakeAuthenticator } from "./helpers/fake-webauthn.mjs";
+import { profileScVal, FakeChain } from "./helpers/fake-chain.mjs";
 
 const TESTNET = P.networkPassphrase;
 const EURC = P.pools[1];
@@ -40,6 +41,11 @@ beforeEach(() => {
       const { func } = readInvokeEnvelope(fromB64(params.transaction));
       net.simulated.push(func);
       if (func.call.fn === "balance") result = { latestLedger: 100, results: [{ xdr: toB64(encodeScVal({ type: "i128", value: 25_000_000n })) }] };
+      else if (func.call.fn === "profile") {
+        // The account as deployed: the passkey signs only while it is the account's current one.
+        const r = net.account;
+        result = { latestLedger: 100, results: [{ xdr: toB64(encodeScVal(profileScVal({ guardian: r.guardian, keyData: net.keyData ?? Buffer.concat([Buffer.from(r.publicKey, "hex"), Buffer.from(r.credentialId, "base64url")]) }))) }] };
+      }
       else {
         const account = func.call.args[2].value;
         const entry = { credentials: { type: "address", address: account, nonce: 42n, expiration: 0, signature: { type: "void" } }, root: {
@@ -69,7 +75,8 @@ function fakeUpstream() {
           throw new Error("upstream would have submitted the stand-in's transaction");
         },
         async transfer() { await signer.signTransaction("UNSIGNED-POOL-TX"); return { status: "ok", hashes: [HASH] }; },
-        async balance() { return 0n; },
+        // Notes belong to the shielded key that derived them: only that owner sees them.
+        async balance() { return opts.userAddress === net.notesOwner ? 7_000_000n : 0n; },
         free() {},
       };
     },
@@ -88,6 +95,7 @@ async function setup({ accountRelayUrl = "/api/account/relay" } = {}) {
   const store = new MemoryKeyStore();
   const auth = new FakeAuthenticator({ prf: "create" });
   const { record } = await createPasskeyAccount({ guardian: GUARDIAN, userName: "t", keyStore: store, credentials: auth });
+  net.account = record;
   const pk = await openPasskeyAccount(record, { keyStore: store, credentials: auth });
   const { m, log } = fakeUpstream();
   const client = createPrivateClient({
@@ -124,7 +132,10 @@ test("shield: upstream proves for the issuer stand-in; the relay gets the same c
   assert.deepEqual(func.call.args[2], { type: "address", value: record.address });
   assert.deepEqual(func.call.args[1], { type: "i128", value: 20_000_000n }, "proof and ext data unchanged");
   // Re-simulated from the guardian with the account as sender; nothing was ever sent as the issuer.
-  assert.equal(net.simulated.at(-1).call.args[2].value, record.address);
+  assert.equal(net.simulated.findLast((f) => f.call.fn === "transact").call.args[2].value, record.address);
+  // Before the prompt, the account's current passkey was read from Stellar through the client's RPC.
+  assert.equal(net.simulated.at(-1).call.fn, "profile");
+  assert.equal(net.simulated.at(-1).call.contract, record.address);
   const entry = decodeAuthEntry(Buffer.from(net.relayed[0].auth[0], "base64"));
   assert.equal(entry.credentials.address, record.address);
   assert.equal(entry.credentials.expiration, 160);
@@ -162,4 +173,27 @@ test("public balance of a passkey account is read from the token contract", asyn
 test("registry and pool moves are refused for passkey accounts", async () => {
   const { client } = await setup();
   await assert.rejects(client.register(), (e) => isPrivateError(e, "UNSUPPORTED_WALLET"));
+});
+
+test("a no-PRF device restores the backup into the passkey account: same shielded keys, the same notes are found", async () => {
+  const storeA = new MemoryKeyStore();
+  const auth = new FakeAuthenticator({ prf: "none" });
+  const { record } = await createPasskeyAccount({ guardian: GUARDIAN, userName: "t", keyStore: storeA, credentials: auth });
+  const file = await backupPasskeyKeys(record, "correct horse battery staple", storeA);
+  net.notesOwner = record.shieldedOwner;
+  const chain = new FakeChain();
+  chain.add(record.address, GUARDIAN, Buffer.concat([Buffer.from(record.publicKey, "hex"), Buffer.from(record.credentialId, "base64url")]));
+  const storeB = new MemoryKeyStore();
+  const laptop = auth.syncedCopy();
+  const pk = await restorePasskeyAccount({ rpc: chain.rpc, keyStore: storeB, credentials: laptop, backup: { file, passphrase: "correct horse battery staple" } });
+  net.account = pk.record;
+  const { m, log } = fakeUpstream();
+  const client = createPrivateClient({
+    network: "testnet", rpcUrl: "http://rpc.test", networkPassphrase: TESTNET,
+    deployment: { network: "testnet", kdf_domain: "tests", pools: [{ poolContractId: EURC.pool, tokenContractId: EURC.token, enabled: true, asset: { kind: "classic", code: "EURC", issuer: ISSUER } }] },
+    pools: { EURC: EURC.pool }, circuitsBaseUrl: "/c/", circuitLock: {}, keyStore: storeB, loadUpstream: async () => m, relayUrl: "/api/relay",
+  });
+  await client.connectPasskey(pk);
+  assert.equal(log.accounts[0].userAddress, record.shieldedOwner, "keys derived from the restored seed");
+  assert.deepEqual((await client.balances()).private, [{ asset: "EURC", amount: "0.7" }]);
 });

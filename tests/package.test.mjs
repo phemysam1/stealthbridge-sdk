@@ -110,7 +110,8 @@ const budgets = {
   // Measured 89,685 B after adding the typed two-rail privacy module (privacy-rails-v2).
   // Measured 93,412 B after adding feature-readiness and payment-requests (idempotency, replay, error codes).
   // Measured 107,190 B after adding the passkey account entry (@stealthbridge/sdk/passkey, E1).
-  packedBytes: 110_000,
+  // Measured 114,227 B after passkey rotation, restore after rotation and backup restore (E1, #43).
+  packedBytes: 117_000,
   // Reviewed observation-health .js and .d.ts add 2,841 bytes over v0.2.
   // Additional typed platform capability validators remain dependency-free.
   // Preserve a bounded size budget with reviewed headroom.
@@ -138,7 +139,8 @@ const budgets = {
   // Measured 339,303 B after adding the typed two-rail privacy module (privacy-rails-v2).
   // Measured 350,394 B after adding feature-readiness and payment-requests modules.
   // Measured 376,130 B after adding the passkey account entry (@stealthbridge/sdk/passkey, E1).
-  unpackedBytes: 385_000,
+  // Measured 404,503 B after passkey rotation, restore after rotation and backup restore (E1, #43).
+  unpackedBytes: 412_000,
   // Reviewed 22,718-byte full bundle after restoring read-only governance and platform clients.
   // Allow bounded headroom, not a blanket removal of browser-size limits.
   // 25,755 measured after adding strictly validated, dependency-free governance snapshot.

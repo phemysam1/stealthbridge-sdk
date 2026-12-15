@@ -10,6 +10,7 @@ export { PERSONAL_PASSKEY_TESTNET } from "./profile.js";
 export type { PasskeyProfile, PasskeyPool } from "./profile.js";
 export {
   createPasskeyAccount, openPasskeyAccount, restorePasskeyAccount, listPasskeyAccounts, backupPasskeyKeys,
+  restorePasskeyBackup, replacePasskey, acceptRotatedPasskey, parsePasskeyUserHandle, PASSKEY_TESTNET_RPC_URL,
   passkeyAccountAddress, shieldedSeedFromPrf, constructorArgs, deploymentFunction, buildPasskeyDeployment, deployPasskeyAccount,
   accountRelay, stellarRpc, contractWasm, accountSequence, readAccountProfile, verifyPasskeyAccount, waitForTransaction,
   preparePasskeyDeposit, buildPasskeyRotation, rotatePasskey, assembleTransaction, simulate,
@@ -17,6 +18,7 @@ export {
 export type {
   PasskeyAccount, PasskeyAccountRecord, PasskeyKeySource, CreatePasskeyAccountOptions, CreatedPasskeyAccount, OpenPasskeyAccountOptions,
   DeployPasskeyAccountOptions, PasskeyDeployment, PasskeyDepositPlan, PasskeyRotation, AccountRelay, Rpc,
+  PasskeySignOptions, PasskeyBackupInput, RestorePasskeyAccountOptions, ReplacePasskeyOptions, OnChainRules,
 } from "./account.js";
 export {
   passkeyRuleIds, authDigest, authDigestPreimage, passkeyAuthPayload, signPasskeyAuthEntry, signAccountAuthEntry, newNonce, keyDataMatches,

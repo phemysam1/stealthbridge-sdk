@@ -214,7 +214,9 @@ export type PrivateErrorCode =
   /** A passkey account whose shielded keys are device-held needs its backup file saved before it can be deployed. */
   | "BACKUP_REQUIRED"
   /** The account on the network (or the passkey that answered) is not this passkey account's. Nothing was sent. */
-  | "ACCOUNT_MISMATCH";
+  | "ACCOUNT_MISMATCH"
+  /** No passkey account was found for this passkey (an older replacement passkey): give the account address. Nothing was changed. */
+  | "ACCOUNT_NOT_FOUND";
 
 export interface PrivateClient {
   readonly network: StellarNetwork;
