@@ -17,6 +17,7 @@ import type {
   Balances, DecimalAmount, MoveOptions, MoveReceipt, OperationOptions, PaymentKind, PrivateAsset, PrivateClient, ProgressEvent,
   Receipt, ShieldedAddress, ShieldedKeySource, StellarNetwork, StellarSigner, WalletCapabilities, WalletId, WalletOption,
 } from "./types.js";
+import { isPinnedCircuitLock, loadVerifiedUpstream, pinnedCircuitLock, type VerifiedUpstreamOptions } from "./verified-upstream.js";
 import { loadUpstream, type UpstreamAccount, type UpstreamClient, type UpstreamExecuteResult, type UpstreamModule, type UpstreamNote, type UpstreamSigner, type UpstreamStorage } from "./upstream.js";
 import { WALLETS, WalletKitAdapter, walletError, type WalletKitOptions } from "./wallets.js";
 import { accountRelay, preparePasskeyDeposit, simulate, type PasskeyAccount } from "../passkey/account.js";
@@ -49,9 +50,28 @@ export interface PrivateClientConfig {
   deployment: DeploymentConfig;
   /** Pool contract per asset; every id must be an enabled pool in `deployment`. */
   pools: Partial<Record<PrivateAsset, string>>;
-  /** Where the released circuits are served, and their circuits.json lock. */
-  circuitsBaseUrl: string;
-  circuitLock: Record<string, unknown>;
+  /**
+   * Where the pinned upstream client (stellar-private-payments 0.5.0) is
+   * served: the URL of the folder holding the package's `js/` and `dist/`
+   * (e.g. "/spp/"). With it, the SDK fetches every file of the client itself
+   * (JavaScript, WebAssembly, workers) and checks each against the sha256
+   * pinned in this SDK before anything runs; circuit files upstream fetches
+   * are checked the same way inside its prover worker. A mismatch refuses
+   * with `ARTIFACT_MISMATCH` and nothing is signed or sent. Recommended; it
+   * replaces `loadUpstream`, `proverWorkerUrl` and `storageWorkerUrl`.
+   */
+  upstreamBaseUrl?: string;
+  /**
+   * Where the released circuits are served. Default with `upstreamBaseUrl`:
+   * its `dist/circuits/`. Required without it.
+   */
+  circuitsBaseUrl?: string;
+  /**
+   * The circuits.json lock. Default with `upstreamBaseUrl`: the pinned
+   * release's, and any other value is refused (`ARTIFACT_MISMATCH`).
+   * Required without it.
+   */
+  circuitLock?: Record<string, unknown>;
   wallets?: Omit<WalletKitOptions, "networkPassphrase">;
   keyStore?: KeyStore;
   proverWorkerUrl?: string;
@@ -99,8 +119,13 @@ export interface PrivateClientConfig {
    * its own upstream client with its own storage directory.
    */
   previousDeployment?: PreviousDeploymentConfig;
-  /** Test hook: load the upstream module from elsewhere. */
+  /**
+   * Load the upstream module yourself. Nothing it loads is verified by the
+   * SDK: prefer `upstreamBaseUrl`. Test hook.
+   */
   loadUpstream?: () => Promise<UpstreamModule>;
+  /** Test hook for verified loading (`upstreamBaseUrl`): manifest, fetch, module import, object URLs, cache. */
+  verifiedLoader?: Omit<VerifiedUpstreamOptions, "baseUrl" | "circuitsBaseUrls">;
 }
 
 /**
@@ -167,6 +192,9 @@ interface Session {
 
 interface StoredReceipts { receipts: Receipt[]; seenNotes: string[]; ownLedgers: number[] }
 
+/** Marker of a file refused by the SDK's artifact check (verified-upstream.ts). */
+const ARTIFACT_MISMATCH = /\bARTIFACT_MISMATCH\b/;
+
 /** Upstream's worker-call timeout ("operation timed out after N ms"). */
 const WORKER_TIMEOUT = /operation timed out after (\d+) ms/;
 const isWorkerTimeout = (e: unknown) => WORKER_TIMEOUT.test(String((e as Error)?.message ?? e));
@@ -223,14 +251,39 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   for (const dir of [config.storageDirectory, prevConfig?.storageDirectory]) {
     if (dir !== undefined && !DIRECTORY.test(dir)) throw new PrivateError("INVALID_INPUT", `"${dir}" is not a valid storage directory name.`);
   }
+  // Verified loading: the SDK fetches and checks every upstream file itself.
+  const verified = config.upstreamBaseUrl !== undefined;
+  const absolute = (u: string, what: string): string => {
+    try { return new URL(u, (globalThis as { location?: { href: string } }).location?.href).href; } catch {
+      throw new PrivateError("INVALID_INPUT", `"${u}" is not a valid URL for ${what}.`);
+    }
+  };
+  let upstreamBase: string | undefined;
+  if (verified) {
+    if (config.loadUpstream) throw new PrivateError("INVALID_INPUT", "Give either `upstreamBaseUrl` (verified) or `loadUpstream`, not both.");
+    if (config.proverWorkerUrl || config.storageWorkerUrl || prevConfig?.proverWorkerUrl || prevConfig?.storageWorkerUrl) {
+      throw new PrivateError("INVALID_INPUT", "With `upstreamBaseUrl` the SDK starts upstream's workers from verified code; remove `proverWorkerUrl` and `storageWorkerUrl`.");
+    }
+    upstreamBase = absolute(config.upstreamBaseUrl!.endsWith("/") ? config.upstreamBaseUrl! : `${config.upstreamBaseUrl}/`, "the private payments client");
+    for (const lock of [config.circuitLock, prevConfig?.loadUpstream ? undefined : prevConfig?.circuitLock]) {
+      if (lock !== undefined && !isPinnedCircuitLock(lock)) {
+        throw new PrivateError("ARTIFACT_MISMATCH", "The circuit lock given doesn't match the pinned release's circuits.json, so it wasn't used. Nothing was signed or sent.");
+      }
+    }
+  } else if (!config.circuitsBaseUrl || !config.circuitLock) {
+    throw new PrivateError("INVALID_INPUT", "Give `upstreamBaseUrl`, or `circuitsBaseUrl` and `circuitLock`.");
+  }
+  const currentCircuitsBase = config.circuitsBaseUrl ? (verified ? absolute(config.circuitsBaseUrl, "the circuits") : config.circuitsBaseUrl) : `${upstreamBase}dist/circuits/`;
+  const currentLock = verified ? pinnedCircuitLock() : config.circuitLock!;
   const currentTarget: Target = {
     label: "current", deployment: config.deployment, bootnodeUrl: config.bootnodeUrl,
-    circuitsBaseUrl: config.circuitsBaseUrl, circuitLock: config.circuitLock,
+    circuitsBaseUrl: currentCircuitsBase, circuitLock: currentLock,
     proverWorkerUrl: config.proverWorkerUrl, storageWorkerUrl: config.storageWorkerUrl, storageDirectory: config.storageDirectory,
   };
   const previousTarget: Target | null = prevConfig ? {
     label: "previous", deployment: prevConfig.deployment, bootnodeUrl: prevConfig.bootnodeUrl ?? config.bootnodeUrl,
-    circuitsBaseUrl: prevConfig.circuitsBaseUrl ?? config.circuitsBaseUrl, circuitLock: prevConfig.circuitLock ?? config.circuitLock,
+    circuitsBaseUrl: prevConfig.circuitsBaseUrl ? (verified && !prevConfig.loadUpstream ? absolute(prevConfig.circuitsBaseUrl, "the previous circuits") : prevConfig.circuitsBaseUrl) : currentCircuitsBase,
+    circuitLock: verified && !prevConfig.loadUpstream ? pinnedCircuitLock() : prevConfig.circuitLock ?? currentLock,
     proverWorkerUrl: prevConfig.proverWorkerUrl ?? config.proverWorkerUrl, storageWorkerUrl: prevConfig.storageWorkerUrl ?? config.storageWorkerUrl,
     storageDirectory: prevConfig.storageDirectory,
   } : null;
@@ -242,7 +295,14 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   /** The previous deployment's session, or why it couldn't be opened. */
   let previous: { session: Session | null; error: PrivateError | null } = { session: null, error: null };
 
-  const mod = () => (upstream ??= (config.loadUpstream ?? loadUpstream)().then(async (m) => { await m.default(); return m; }));
+  const verifiedModule = async (): Promise<UpstreamModule> => (await loadVerifiedUpstream({
+    ...config.verifiedLoader,
+    baseUrl: upstreamBase!,
+    circuitsBaseUrls: [...new Set([currentTarget.circuitsBaseUrl, ...(previousTarget && !prevConfig?.loadUpstream ? [previousTarget.circuitsBaseUrl] : [])])],
+  })).module;
+  const mod = () => (upstream ??= (verified ? verifiedModule() : (config.loadUpstream ?? loadUpstream)()).then(async (m) => { await m.default(); return m; }));
+  // Don't keep a failed load (e.g. a refused file): the next connect tries again.
+  const modRetry = () => { const p = mod(); p.catch(() => { if (upstream === p) upstream = null; }); return p; };
   const modPrevious = () => prevConfig?.loadUpstream
     ? (upstreamPrevious ??= prevConfig.loadUpstream().then(async (m) => { await m.default(); return m; }))
     : mod();
@@ -347,8 +407,14 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
     // Decompress proving keys before the first proof. Upstream allows a proof
     // 30 s (PROVE_TIMEOUT_MS), and a first proof that has to wait for
     // decompression can run out of time. Best effort: a key that fails here
-    // is decompressed on its first proof instead.
-    await client.prepareProvers().catch(() => undefined);
+    // is decompressed on its first proof instead. A circuit file that doesn't
+    // match the pinned release is final: refuse before any key is derived.
+    try { await client.prepareProvers(); } catch (e) {
+      if (ARTIFACT_MISMATCH.test(String((e as Error)?.message ?? e))) {
+        client.dispose(); await storage.close();
+        throw mapUpstreamError(e);
+      }
+    }
     return { storage, client };
   }
 
@@ -376,7 +442,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
 
   async function connectSigner(walletId: WalletId, signer: StellarSigner, opts: { hardware?: boolean; name?: string } = {}): Promise<WalletCapabilities> {
     await disconnect();
-    const m = await mod();
+    const m = await modRetry();
     const { source, cached } = await keySourceFor(signer);
     let device: DeviceIdentity | null = null;
     if (source === "device-key") {
@@ -417,7 +483,7 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   async function connectPasskey(pk: PasskeyAccount): Promise<WalletCapabilities> {
     if (pk.record.networkPassphrase !== config.networkPassphrase) throw new PrivateError("MAINNET_BLOCKED", "Passkey accounts run on Stellar Testnet only.");
     await disconnect();
-    const m = await mod();
+    const m = await modRetry();
     const device = await pk.identity();
     const refuse = async (): Promise<string> => { throw new PrivateError("UNSUPPORTED_WALLET", "A passkey account signs only pool deposits."); };
     const wallet: StellarSigner = { address: pk.address, signTransaction: refuse, signAuthEntry: refuse };
@@ -710,6 +776,11 @@ export function createPrivateClient(config: PrivateClientConfig): PrivateClient 
   function mapUpstreamError(e: unknown, at: { proving?: boolean; leftDevice?: boolean } = {}): PrivateError {
     if (isPrivateError(e)) return e;
     const err = e as { code?: string | number; message?: string };
+    // A circuit file refused by the SDK's check in the prover worker
+    // (verified-upstream.ts) reaches us inside upstream's error text.
+    if (err?.code === "ARTIFACT_MISMATCH" || ARTIFACT_MISMATCH.test(String(err?.message ?? e))) {
+      return new PrivateError("ARTIFACT_MISMATCH", `A file of the private payments client doesn't match the pinned release, so it wasn't used. Nothing was sent. ${String(err?.message ?? e)}`, { cause: e });
+    }
     if (err?.code === -4) return walletError(e, "sign");
     // A relay refusal thrown inside our signer comes back through upstream
     // with its code copied: keep it, so the app can ask before anything else.

@@ -249,7 +249,7 @@ npm install @stealthbridge/sdk@next stellar-private-payments@0.5.0 \
   @creit-tech/stellar-wallets-kit@npm:@jsr/creit-tech__stellar-wallets-kit@2.8.0
 ```
 
-Serve `node_modules/stellar-private-payments/dist/circuits/` (proving artifacts) from your origin, and pass the deployment's `deployments.json` and `circuits.json` from the pinned upstream commit.
+Serve the pinned package's `js/` and `dist/` folders (`node_modules/stellar-private-payments/`) from your origin, e.g. under `/spp/`, pass that folder as `upstreamBaseUrl`, and pass the deployment's `deployments.json` from the pinned upstream commit. The SDK fetches every file of the upstream client itself (JavaScript, WebAssembly, workers), checks each against the sha256 pinned in the SDK (`UPSTREAM_ARTIFACTS`, generated from the npm tarball whose integrity the privacy lock pins) and only then runs it; circuit files are checked the same way inside the prover worker, and the circuit lock is the pinned `circuits.json`. A file that differs is refused with `ARTIFACT_MISMATCH` and nothing is signed or sent. Verified code is cached in Cache Storage under its sha256 and re-hashed on every read.
 
 ```ts
 import { createPrivateClient, isPrivateError, TESTNET_POOLS, withStealthBridgePools } from "@stealthbridge/sdk/private";
@@ -261,8 +261,7 @@ const client = createPrivateClient({
   networkPassphrase: "Test SDF Network ; September 2015",
   deployment: withStealthBridgePools(deployment),      // upstream deployments.json + our USDC pool
   pools: TESTNET_POOLS,                                 // { XLM, EURC: upstream's pools, USDC: StealthBridge's }
-  circuitsBaseUrl: "/spp/circuits/",
-  circuitLock,                                          // circuits.json
+  upstreamBaseUrl: "/spp/",                             // the package's js/ and dist/, verified before use
   wallets: { walletConnect: { projectId, name, description, url, icons } },
 });
 
@@ -289,7 +288,8 @@ const receipts = await client.receipts();               // each row says private
 | History | Stellar RPC keeps about 7 days of events. A device that has to rebuild older pool history (new device, or pools older than the window) needs a history service: pass `bootnodeUrl`, an upstream SPP bootnode that follows the same contracts. The RPC stays primary; upstream reads the bootnode only for ledgers the RPC no longer holds, and the bootnode sees the device's IP and timing, never keys or notes. Without one, such a device gets `HISTORY_UNAVAILABLE` at connect instead of a timeout mid-payment. The bootnode is untrusted: after each catch-up the upstream client compares every synced contract with its on-chain `event_chain()` and refuses reads and spends on any difference, which the SDK reports as `HISTORY_MISMATCH`; at spend time the pool also checks the proof's Merkle root and nullifiers. |
 | Hidden sender | `sendPrivately(…, { hideSender: true })` and `withdraw(…, { hideSender: true })` submit through the StealthBridge relay (`relayUrl`): it leases one of a few shared channel accounts, upstream builds the pool transaction with that channel as source and pool `sender`, the relay signs only that `transact` (locked pool, no deposit, capped fee) and upstream submits. The ledger shows the channel, not you; the notes stay yours. The relay sees the transaction it signs and your session, never keys. If the relay fails the call fails with a `RELAY_*` code; it never falls back to your address. Deposits always come from your own account. |
 | Confirmation | A receipt exists only after the transaction is read back from Stellar RPC as `SUCCESS`. |
-| Errors | Every failure is a `PrivateError` with a stable `code`: `WALLET_REJECTED`, `UNSUPPORTED_WALLET`, `INSUFFICIENT_BALANCE`, `POOL_REFUSED`, `PROOF_FAILED`, `NETWORK`, `KEYS_MISSING`, `INVALID_INPUT`, `MAINNET_BLOCKED`, `HISTORY_UNAVAILABLE`, `RELAY_UNAVAILABLE`, `RELAY_REFUSED`, `RELAY_RATE_LIMITED`, `HISTORY_MISMATCH`, `NO_PREVIOUS_DEPLOYMENT`, `MOVE_INCOMPLETE`. |
+| Errors | Every failure is a `PrivateError` with a stable `code`: `WALLET_REJECTED`, `UNSUPPORTED_WALLET`, `INSUFFICIENT_BALANCE`, `POOL_REFUSED`, `PROOF_FAILED`, `NETWORK`, `KEYS_MISSING`, `INVALID_INPUT`, `MAINNET_BLOCKED`, `HISTORY_UNAVAILABLE`, `RELAY_UNAVAILABLE`, `RELAY_REFUSED`, `RELAY_RATE_LIMITED`, `HISTORY_MISMATCH`, `NO_PREVIOUS_DEPLOYMENT`, `MOVE_INCOMPLETE`, `PASSKEY_UNAVAILABLE`, `PASSKEY_REJECTED`, `BACKUP_REQUIRED`, `ACCOUNT_MISMATCH`, `ACCOUNT_NOT_FOUND`, `ARTIFACT_MISMATCH`. |
+| Code integrity | With `upstreamBaseUrl`, every upstream file is verified before it runs (see [PRIVACY-MODEL.md](https://github.com/stealthbridge-labs/stealthbridge-sdk/blob/main/PRIVACY-MODEL.md#integrity-of-the-proving-code)). The page needs a Content-Security-Policy that allows `blob:` for `script-src`, `worker-src` and `connect-src` (verified code runs from Blob URLs) and `'wasm-unsafe-eval'`; it never needs `'unsafe-eval'`. `circuitsBaseUrl`, `circuitLock` and `loadUpstream` without `upstreamBaseUrl` remain for tests and custom hosting, and are not verified by the SDK. |
 | Proving | Upstream's prover Web Worker, multi-threaded only on a cross-origin isolated page (about 2x faster on 8 threads). Upstream allows each proof 30 seconds; a timeout before anything was signed is retried once, otherwise it is `PROOF_FAILED` and nothing is sent. |
 | Same keys everywhere | The same account derives the same shielded keys in the browser and in upstream's CLI, checked against fixed vectors (`tests/fixtures/spp-key-vectors.testnet.json`). |
 

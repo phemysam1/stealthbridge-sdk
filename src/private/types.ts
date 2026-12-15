@@ -216,7 +216,14 @@ export type PrivateErrorCode =
   /** The account on the network (or the passkey that answered) is not this passkey account's. Nothing was sent. */
   | "ACCOUNT_MISMATCH"
   /** No passkey account was found for this passkey (an older replacement passkey): give the account address. Nothing was changed. */
-  | "ACCOUNT_NOT_FOUND";
+  | "ACCOUNT_NOT_FOUND"
+  /**
+   * A file of the upstream private payments client (JavaScript, WebAssembly,
+   * worker, circuits.json or a circuit file) doesn't match the sha256 pinned
+   * in this SDK, so it was not run or used. Nothing was proved, signed or sent.
+   * Treat the server that served it as untrusted.
+   */
+  | "ARTIFACT_MISMATCH";
 
 export interface PrivateClient {
   readonly network: StellarNetwork;
