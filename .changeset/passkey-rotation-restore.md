@@ -1,5 +1,5 @@
 ---
-"@stealthbridge/sdk": patch
+"@stealthbridge/sdk": minor
 ---
 
 Passkey accounts: accept a rotated passkey, restore after a rotation, restore a key backup.
